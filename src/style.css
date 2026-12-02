@@ -103,3 +103,12 @@ dialog::backdrop { background: rgb(16 38 29 / .55); }
 @media (min-width: 680px) { .metrics { grid-template-columns: repeat(4,minmax(0,1fr)); } }
 @media (max-width: 540px) { .columns, .fields { grid-template-columns: 1fr; } }
 .plan { padding-block: .6rem; border-top: 1px solid var(--line); align-items: end; }
+
+.lunch-settings { margin: 1rem 0; padding: .65rem .85rem; border: 1px solid var(--line); border-radius: .65rem; }
+.weekday-options { display: flex; flex-wrap: wrap; gap: .7rem; }
+.weekday-options .check { margin: 0 0 .65rem; }
+.lunch-values { display: grid; grid-template-columns: repeat(auto-fit,minmax(9rem,1fr)); gap: .6rem 1rem; }
+.lunch-values span { display: block; color: var(--muted); font-size: .86rem; }
+.lunch-values strong { font-size: 1.25rem; overflow-wrap: anywhere; }
+.lunch-summary > p { margin-top: .6rem; }
+@media (min-width: 680px) { .home-metrics { grid-template-columns: repeat(3,minmax(0,1fr)); } }

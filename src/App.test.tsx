@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
-import { initial, periodFor, today, type Data } from './budget'
+import { initial, lunchAllowance, periodFor, today, type Data } from './budget'
 import { openData } from './store'
 
 beforeEach(()=>{
@@ -170,4 +170,63 @@ it('期間の昼食回数を0回に変更・保存し、他期間と全体設定
   await user.click(screen.getByRole('button',{name:'変更後の予算を確認'}))
   await user.click(screen.getByRole('button',{name:'変更を確定'}))
   await waitFor(async()=>expect((await openData()).data.budgets.every(b=>b.mealOverride===undefined)).toBe(true))
+})
+
+it('昼食支出の登録・編集・削除で目安を更新し、暦月切替の影響を受けない',async()=>{
+  const data=budgetFixture()
+  const user=userEvent.setup()
+  const p=data.budgets[0].period
+  render(<App/>)
+  const region=within(await screen.findByRole('region',{name:'昼食費'}))
+  const read=(label:RegExp)=>region.getByText(label).parentElement?.querySelector('strong')?.textContent
+  const initialBalance=read(/^昼食費の残り$/)
+  const scheduled=read(/^残りの昼食予定回数/)
+  const initialBudget=Number(initialBalance?.replace(/[^0-9]/g,''))
+  expect(scheduled).toBe(lunchAllowance(initialBudget,data.rules,p,today()).lunches+'回')
+  await user.click(screen.getByRole('button',{name:'支出を追加'}))
+  let dialog=within(screen.getByRole('dialog'))
+  await user.type(dialog.getByLabelText('金額（円）'),String(initialBudget+100))
+  await user.selectOptions(dialog.getByLabelText('分類'),'food')
+  await user.click(dialog.getByRole('button',{name:'取引を保存'}))
+  await region.findByText('昼食費を100円超過しています。')
+  expect(read(/^1日あたり/)).toBe('0円')
+  expect(read(/^残りの昼食予定回数/)).toBe(scheduled)
+  await user.click(screen.getByRole('button',{name:'履歴'}))
+  await user.click(screen.getByRole('button',{name:'暦月'}))
+  await user.click(screen.getByRole('button',{name:'支出を編集'}))
+  dialog=within(screen.getByRole('dialog'))
+  await user.clear(dialog.getByLabelText('金額（円）'))
+  await user.type(dialog.getByLabelText('金額（円）'),'500')
+  await user.click(dialog.getByRole('button',{name:'取引を保存'}))
+  await user.click(screen.getByRole('button',{name:'ホーム'}))
+  const changed=within(screen.getByRole('region',{name:'昼食費'}))
+  expect(changed.getByText((initialBudget-500).toLocaleString('ja-JP')+'円')).toBeDefined()
+  const perLunch=lunchAllowance(initialBudget-500,data.rules,p,today()).perLunch
+  expect(changed.getByText(/^1日あたり/).parentElement?.querySelector('strong')?.textContent).toBe(perLunch.toLocaleString('ja-JP')+'円')
+  await user.click(screen.getByRole('button',{name:'履歴'}))
+  await user.click(screen.getByRole('button',{name:'支出を削除'}))
+  await user.click(within(screen.getByRole('dialog')).getByRole('button',{name:'削除する'}))
+  await user.click(screen.getByRole('button',{name:'ホーム'}))
+  await waitFor(()=>expect(within(screen.getByRole('region',{name:'昼食費'})).getByText(initialBalance!)).toBeDefined())
+})
+
+it('設定で曜日と休みを保存し、現在期間の昼食予定に反映する',async()=>{
+  const data=budgetFixture()
+  const user=userEvent.setup()
+  render(<App/>)
+  await user.click(await screen.findByRole('button',{name:'設定'}))
+  await user.click(screen.getByRole('checkbox',{name:'曜日を指定する'}))
+  await user.click(screen.getByRole('checkbox',{name:'土曜'}))
+  fireEvent.change(screen.getByLabelText('昼食を取らない日'),{target:{value:today()}})
+  await user.click(screen.getByRole('button',{name:'休みを追加'}))
+  await user.click(screen.getByRole('button',{name:'変更後の予算を確認'}))
+  await user.click(screen.getByRole('button',{name:'変更を確定'}))
+  await screen.findByText('予算を確定しました。')
+  const saved=(await openData()).data
+  const current=saved.budgets.find(b=>b.period.start===data.budgets[0].period.start)!
+  expect(current.rules.lunchWeekdays).toEqual([1,2,3,4,5])
+  expect(current.rules.lunchDaysOff).toEqual([today()])
+  expect(saved.budgets.find(b=>b.period.start===data.budgets[1].period.start)).toEqual(data.budgets[1])
+  await user.click(screen.getByRole('button',{name:'ホーム'}))
+  expect(screen.getByText('残りの昼食予定回数')).toBeDefined()
 })

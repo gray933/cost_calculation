@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { activePeriod, allocate, categories, dataSchema, days, decode, incomeTotal, kinds, otherIncomeTotal, periodFor, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
+import { activePeriod, allocate, categories, dataSchema, days, decode, incomeTotal, kinds, lunchAllowance, otherIncomeTotal, periodFor, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
 import { exportBackup, isTauri, openData, pickBackup, writeData } from './store'
 
 const amount = (n:number) => n.toLocaleString('ja-JP')+'円'
@@ -13,6 +13,7 @@ const periodAllocation = (data:Data,p:Period) => {
   const rules=saved?.rules ?? data.rules
   return allocate(saved?.income ?? incomeTotal(data.incomes,p),{...rules,mealCount:saved?.mealOverride ?? rules.mealCount},days(p.start,p.end),p)
 }
+const weekdays = [{day:1,label:'月曜'},{day:2,label:'火曜'},{day:3,label:'水曜'},{day:4,label:'木曜'},{day:5,label:'金曜'},{day:6,label:'土曜'},{day:0,label:'日曜'}]
 const allocationKeys = {food:'昼食費',fixed:'固定費・必要経費',reserve:'予備費',savings:'貯金予定',leisure:'娯楽費'} as const
 type Tab = 'ホーム'|'履歴'|'分析'|'設定'
 type Editor = {type:'income',row?:Income}|{type:'transaction',row?:Transaction}
@@ -32,18 +33,37 @@ function NumberField({label,value,onChange,min=0,max=100_000_000,optional=false}
 }
 function RulesForm({rules,onSubmit,basic=false, action}:{rules:Rules,onSubmit:(r:Rules)=>void,basic?:boolean,action:string}) {
   const [value,setValue]=useState(rules)
+  const [dayOff,setDayOff]=useState('')
+  const daysOff=value.lunchDaysOff ?? []
   const set=<K extends keyof Rules>(key:K,v:Rules[K])=>setValue(prev=>({...prev,[key]:v}))
   return <form onSubmit={e=>{e.preventDefault();onSubmit(value)}}>
     <div className="fields">
       <NumberField label="主な給与日（毎月）" value={value.payday} onChange={v=>set('payday',v ?? NaN)} min={1} max={31}/>
       <NumberField label="昼食1回あたり（円）" value={value.mealPrice} onChange={v=>set('mealPrice',v ?? NaN)}/>
-      <NumberField label="昼食を取る日数（週）" value={value.mealsPerWeek} onChange={v=>set('mealsPerWeek',v ?? NaN)} max={7}/>
+      {(!value.lunchWeekdays || basic)&&<NumberField label="昼食を取る日数（週）" value={value.mealsPerWeek} onChange={v=>set('mealsPerWeek',v ?? NaN)} max={7}/>}
       <NumberField label="毎期間の昼食回数の初期値（空欄で自動）" value={value.mealCount} onChange={v=>set('mealCount',v)} max={31} optional/>
       <NumberField label="固定費の合計（円・空欄で未設定）" value={value.fixed} onChange={v=>set('fixed',v)} optional/>
       <NumberField label="その他必要経費（円）" value={value.necessary} onChange={v=>set('necessary',v ?? NaN)}/>
     </div>
     {value.fixed===null && <p className="muted">固定費は未設定です。</p>}
     {!basic && <>
+      <fieldset className="lunch-settings">
+        <legend>昼食を取る曜日・休み</legend>
+        <label className="check"><input type="checkbox" checked={!!value.lunchWeekdays} onChange={e=>set('lunchWeekdays',e.target.checked?weekdays.slice(0,value.mealsPerWeek).map(w=>w.day):undefined)}/>曜日を指定する</label>
+        {value.lunchWeekdays&&<div className="weekday-options">{weekdays.map(({day,label})=><label className="check" key={day}>
+          <input type="checkbox" checked={value.lunchWeekdays?.includes(day) ?? false} onChange={e=>{
+            const selected=value.lunchWeekdays ?? []
+            set('lunchWeekdays',e.target.checked?[...selected,day]:selected.filter(d=>d!==day))
+          }}/>{label}
+        </label>)}</div>}
+        <p className="muted">曜日を指定しない場合は、週あたりの日数から概算します。</p>
+        <div className="actions"><label>昼食を取らない日<input type="date" min="1900-01-01" max="9998-12-31" value={dayOff} onChange={e=>setDayOff(e.target.value)}/></label>
+          <button type="button" className="secondary" disabled={!dayOff||daysOff.includes(dayOff)||daysOff.length>=366} onClick={()=>{
+            set('lunchDaysOff',[...daysOff,dayOff].sort())
+            setDayOff('')
+          }}>休みを追加</button></div>
+        {daysOff.length>0&&<ul className="record-list">{daysOff.map(day=><li key={day}><span>{displayDate(day)}</span><button type="button" className="subtle" aria-label={displayDate(day)+'の休みを削除'} onClick={()=>set('lunchDaysOff',daysOff.filter(d=>d!==day))}>削除</button></li>)}</ul>}
+      </fieldset>
       <h3>毎月の支払予定</h3>
       <p className="muted">ここに登録した金額は別に確保します。上の固定費合計には含めないでください。</p>
       {value.scheduled.map((cost,index)=>{
@@ -157,16 +177,23 @@ export function App() {
   const [dialog,setDialog]=useState<Dialog>()
   const [accepted,setAccepted]=useState(false)
   const [view,setView]=useState<'payday'|'month'>('payday')
-  const [on,setOn]=useState(today)
+  const [now,setNow]=useState(today)
+  const [chosenDate,setOn]=useState<string>()
+  const on=chosenDate ?? now
   const [search,setSearch]=useState('')
   const [filter,setFilter]=useState('all')
   const [dateFilter,setDateFilter]=useState('')
   const [undo,setUndo]=useState<Data>()
   useEffect(()=>{openData().then(setDoc).catch(e=>setError(String(e)))},[])
+  useEffect(()=>{
+    const refresh=()=>setNow(today())
+    const timer=window.setInterval(refresh,30_000)
+    window.addEventListener('focus',refresh)
+    return ()=>{window.clearInterval(timer);window.removeEventListener('focus',refresh)}
+  },[])
   if(!doc) return <main><h1>おかね配分</h1><p role={error?'alert':'status'}>{error || '保存データを読み込んでいます…'}</p></main>
 
   const {data,revision}=doc
-  const now=today()
   const current=activePeriod(data,now)
   const selected=activePeriod(data,on)
   const selectedSnapshot=snapshotFor(data,selected)
@@ -177,6 +204,7 @@ export function App() {
   const totals=spending(data.transactions,p)
   const paydayTotals=view==='month'?spending(data.transactions,selected):totals
   const balance=remaining(allocation,paydayTotals)
+  const lunch=lunchAllowance(balance.food,{...selectedRules,mealCount:selectedSnapshot?.mealOverride ?? selectedRules.mealCount},selected,now)
   const fixedDifference=allocation.fixed-paydayTotals.essential
   const live=data.transactions.filter(t=>!t.deletedAt).sort((a,b)=>b.on.localeCompare(a.on)||b.createdAt.localeCompare(a.createdAt))
   const usedIncome=data.incomes.filter(i=>view==='month'?within(i.on,p):i.period===p.start)
@@ -287,7 +315,7 @@ export function App() {
   const restore=(body:string)=>{
     try {
       const next=decode(body.replace(/^\uFEFF/,''))
-      confirm('バックアップを復元しますか？',<p>現在の記録を、給与 {next.incomes.length}件・取引 {next.transactions.filter(t=>!t.deletedAt).length}件・確定予算 {next.budgets.length}件のバックアップで置き換えます。</p>,'復元する',()=>{void save(next,'バックアップを復元しました。',true);setTab('ホーム');setOn(today())})
+      confirm('バックアップを復元しますか？',<p>現在の記録を、給与 {next.incomes.length}件・取引 {next.transactions.filter(t=>!t.deletedAt).length}件・確定予算 {next.budgets.length}件のバックアップで置き換えます。</p>,'復元する',()=>{void save(next,'バックアップを復元しました。',true);setTab('ホーム');setOn(undefined)})
     } catch {
       setError('バックアップの形式・バージョン、または記録の整合性を確認できませんでした。')
     }
@@ -331,7 +359,17 @@ export function App() {
             {fixedDifference<0&&<p>固定費・必要経費の超過 {amount(-fixedDifference)} を反映済み</p>}
             {balance.leisure<0&&<p>自由に使える予算を超えています</p>}
           </section>
-          <div className="metrics">{[['昼食費の残り',balance.food],['貯金予定',allocation.savings],['予備費',allocation.reserve],['期間内の入金済み給与',allocation.income]].map(([label,n])=><div key={label} className="metric"><span>{label}</span><strong className={Number(n)<0?'negative':''}>{amount(Number(n))}</strong></div>)}</div>
+          <section className="lunch-summary" aria-labelledby="lunch-heading">
+            <h2 id="lunch-heading">昼食費</h2>
+            <div className="lunch-values">
+              <div><span>昼食費の残り</span><strong className={balance.food<0?'negative':''}>{amount(balance.food)}</strong></div>
+              <div><span>残りの昼食予定回数{lunch.estimated?'（目安）':''}</span><strong>{lunch.lunches}回</strong></div>
+              <div><span>1日あたり使える昼食費（目安）</span><strong>{lunch.lunches>0||lunch.exceeded>0?amount(lunch.perLunch):'—'}</strong></div>
+            </div>
+            {lunch.exceeded>0&&<p className="negative">昼食費を{amount(lunch.exceeded)}超過しています。</p>}
+            {lunch.lunches===0&&<p className="muted">今期の昼食予定は終了</p>}
+          </section>
+          <div className="metrics home-metrics">{[['貯金予定',allocation.savings],['予備費',allocation.reserve],['期間内の入金済み給与',allocation.income]].map(([label,n])=><div key={label} className="metric"><span>{label}</span><strong className={Number(n)<0?'negative':''}>{amount(Number(n))}</strong></div>)}</div>
           <div className="actions"><button onClick={()=>openEditor({type:'income'})}>給与を登録</button><button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button>
             {!data.budgets.some(b=>b.period.start===selected.start)&&<button className="secondary" onClick={()=>preview(data,[selected],'この期間の予算を確定')}>予算を確定</button>}
           </div>

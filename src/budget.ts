@@ -13,6 +13,8 @@ export const presets = {'バランス':[25,45,65], '貯金重視':[40,60,80], '�
 const scheduledCost = z.object({id,label:z.string().trim().min(1).max(120),amount:yen.min(1),day:z.number().int().min(1).max(31)})
 const rules = z.object({
   payday:z.number().int().min(1).max(31), mealPrice:yen, mealsPerWeek:z.number().int().min(0).max(7),
+  lunchWeekdays:z.array(z.number().int().min(0).max(6)).max(7).refine(v=>new Set(v).size===v.length).optional(),
+  lunchDaysOff:z.array(date).max(366).refine(v=>new Set(v).size===v.length).optional(),
   mealCount:z.number().int().min(0).max(31).nullable(), fixed:yen.nullable(), necessary:yen,
   reserveMode:z.enum(['percent','fixed']), reservePercent:percent, reserveFixed:yen,
   rates:z.tuple([percent,percent,percent]), scheduled:z.array(scheduledCost).max(30),
@@ -78,8 +80,48 @@ export function activePeriod(data:Data,on:string):Period {
 export const incomeTotal = (incomes:Income[],p:Period,status:Income['status']='received') =>
   incomes.filter(i=>i.period===p.start && i.status===status).reduce((sum,i)=>sum+i.amount,0)
 
+// Date-only budget boundaries are Tokyo calendar dates. UTC arithmetic counts the dates without DST.
+function eligibleLunchDays(period:Period, rules:Rules) {
+  const length = days(period.start,period.end)
+  if(length<=0) return 0
+  const weekdays = rules.lunchWeekdays
+  const first = new Date(period.start).getUTCDay()
+  let count = length
+  if(weekdays) {
+    count = Math.floor(length/7)*weekdays.length
+    for(let offset=0;offset<length%7;offset++) {
+      if(weekdays.includes((first+offset)%7)) count++
+    }
+  }
+  const skipped = (rules.lunchDaysOff ?? []).filter(on=>
+    within(on,period) && (!weekdays || weekdays.includes(new Date(on).getUTCDay())))
+  return count-skipped.length
+}
+
+function plannedLunchCount(rules:Rules, periodDays:number, period?:Period) {
+  if(rules.mealCount!==null) return rules.mealCount
+  if(!period) return Math.ceil(periodDays*rules.mealsPerWeek/7)
+  const eligible = eligibleLunchDays(period,rules)
+  return rules.lunchWeekdays ? eligible : Math.ceil(eligible*rules.mealsPerWeek/7)
+}
+
+export function lunchAllowance(foodRemaining:number, rules:Rules, period:Period, on:string) {
+  const eligible = eligibleLunchDays(period,rules)
+  const future = eligibleLunchDays({start:on<period.start?period.start:on,end:period.end},rules)
+  const planned = plannedLunchCount(rules,days(period.start,period.end),period)
+  const estimated = !rules.lunchWeekdays || (rules.mealCount!==null && planned!==eligible)
+  const lunches = rules.mealCount!==null
+    ? (eligible===0 ? 0 : Math.ceil(planned*future/eligible))
+    : (rules.lunchWeekdays ? future : Math.ceil(future*rules.mealsPerWeek/7))
+  return {
+    lunches, estimated,
+    perLunch:lunches===0 ? 0 : Math.floor(Math.max(0,foodRemaining)/lunches),
+    exceeded:Math.max(0,-foodRemaining),
+  }
+}
+
 export function allocate(income:number, rules:Rules, periodDays:number, period?:Period) {
-  const meals = rules.mealCount ?? Math.ceil(periodDays*rules.mealsPerWeek/7)
+  const meals = plannedLunchCount(rules,periodDays,period)
   const food = rules.mealPrice*meals
   const fixed = (rules.fixed ?? 0)+rules.necessary+(period?scheduledPayments(rules,period):rules.scheduled).reduce((sum,cost)=>sum+cost.amount,0)
   const essential = food+fixed

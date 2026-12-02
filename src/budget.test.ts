@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activePeriod, allocate, days, decode, incomeTotal, initial, otherIncomeTotal, periodFor, remaining, spending, within, type Income, type Transaction } from './budget'
+import { activePeriod, allocate, days, decode, incomeTotal, initial, lunchAllowance, otherIncomeTotal, periodFor, remaining, spending, within, type Income, type Transaction } from './budget'
 
 const period = {start:'2026-11-25',end:'2026-12-25'}
 const stamp = '2026-12-01T00:00:00.000Z'
@@ -96,4 +96,34 @@ it('期間別の昼食回数がない旧形式を保持し、0回を含む新し
   data.budgets[0].mealOverride=0
   expect(decode(JSON.stringify(data)).budgets[0].mealOverride).toBe(0)
   expect(()=>decode(JSON.stringify({...data,budgets:[{...data.budgets[0],mealOverride:32}]}))).toThrow()
+})
+
+describe('昼食費の1回あたりの目安',()=>{
+  const rules=initial().rules
+  it('週6日の既定値を維持し、東京の暦日が進むと回数を減らす',()=>{
+    const allocation=allocate(56760,rules,days(period.start,period.end),period)
+    expect(allocation.food).toBe(13000)
+    expect(lunchAllowance(allocation.food,rules,period,'2026-11-24')).toMatchObject({lunches:26,estimated:true,perLunch:500})
+    expect(lunchAllowance(12999,rules,period,'2026-12-02')).toMatchObject({lunches:20,perLunch:649})
+    expect(lunchAllowance(500,rules,period,'2026-12-24').lunches).toBe(1)
+    expect(lunchAllowance(500,rules,period,'2026-12-25')).toMatchObject({lunches:0,perLunch:0})
+  })
+
+  it('曜日と休みを境界内だけ集計し、休みが対象外の曜日なら重複控除しない',()=>{
+    const week={start:'2026-11-30',end:'2026-12-07'}
+    const schedule={...rules,lunchWeekdays:[1,3,5],lunchDaysOff:['2026-12-01','2026-12-02','2026-12-07']}
+    expect(allocate(5000,schedule,7,week).food).toBe(1000)
+    expect(lunchAllowance(751,schedule,week,'2026-12-02')).toMatchObject({lunches:1,estimated:false,perLunch:751})
+    expect(lunchAllowance(751,schedule,week,'2026-12-05').lunches).toBe(0)
+    expect(allocate(5000,{...schedule,lunchWeekdays:undefined},7,week).meals).toBe(5)
+  })
+
+  it('手動の回数を優先し、超過額と0円を返す',()=>{
+    const week={start:'2026-11-30',end:'2026-12-07'}
+    const manual={...rules,mealCount:3,lunchWeekdays:[1,2,3,4,5]}
+    expect(allocate(5000,manual,7,week).food).toBe(1500)
+    expect(lunchAllowance(-150,manual,week,'2026-12-03')).toEqual({lunches:2,estimated:true,perLunch:0,exceeded:150})
+    expect(lunchAllowance(100,{...manual,mealCount:0},week,week.start).lunches).toBe(0)
+    expect(lunchAllowance(100,{...rules,lunchWeekdays:[]},week,week.start).lunches).toBe(0)
+  })
 })
