@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "おかね配分",
+  "version": "0.1.0",
+  "identifier": "jp.okanehaibun.desktop",
+  "build": {"beforeDevCommand":"npm run dev -- --port 1420 --strictPort","devUrl":"http://localhost:1420","beforeBuildCommand":"npm run build","frontendDist":"../dist"},
+  "app": {
+    "windows":[{"title":"おかね配分","width":960,"height":780,"minWidth":360,"minHeight":520}],
+    "security":{"csp":"default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data:"}
+  },
+  "bundle":{"active":true,"targets":["nsis"],"icon":["icons/icon.ico","icons/icon.png"],"windows":{"nsis":{"languages":["Japanese"],"installerIcon":"icons/icon.ico"}}}
+}

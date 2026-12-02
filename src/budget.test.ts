@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import { activePeriod, allocate, days, decode, incomeTotal, initial, periodFor, remaining, spending, within, type Income, type Transaction } from './budget'
+
+const period = {start:'2026-11-25',end:'2026-12-25'}
+const stamp = '2026-12-01T00:00:00.000Z'
+const expense:Transaction = {id:'00452eff-2e24-4ad2-bb7e-a062c86f878b',amount:2000,on:'2026-12-01',category:'leisure',kind:'expense',merchant:'架空書店',memo:'',original:null,createdAt:stamp,updatedAt:stamp}
+
+describe('予算配分',()=>{
+  it('56,760円の仕様例と一致する',()=>{
+    const result=allocate(56760,{...initial().rules,fixed:5000},days(period.start,period.end))
+    expect(result).toEqual({income:56760,meals:26,food:13000,fixed:5000,shortage:0,reserve:2900,savings:12137,leisure:23723})
+    expect(result.food+result.fixed+result.reserve+result.savings+result.leisure).toBe(result.income)
+  })
+  it.each([0,5000])('給与が%s円で不足しても配分が負にならない',income=>{
+    const result=allocate(income,{...initial().rules,fixed:50000},30)
+    expect(result.shortage).toBe(63000-income)
+    expect([result.reserve,result.savings,result.leisure]).toEqual([0,0,0])
+  })
+  it('複数給与を合算し入金予定を除く',()=>{
+    const base:Income={id:expense.id,amount:20000,on:expense.on,period:period.start,assignedOn:expense.on,name:'架空給与',status:'planned',createdAt:stamp,updatedAt:stamp}
+    const records:Income[]=[{...base,status:'received'}, {...base,amount:30000,status:'received'},base,{...base,period:'2026-10-25',status:'received'}]
+    expect(incomeTotal(records,period)).toBe(50000)
+    expect(incomeTotal(records,period,'planned')).toBe(20000)
+  })
+  it('固定費と振替を娯楽費から再控除せず未分類は控除する',()=>{
+    const allocation=allocate(56760,{...initial().rules,fixed:5000},30)
+    const totals=spending([{...expense,category:'essential',amount:5000},{...expense,kind:'transfer'},{...expense,category:'other',amount:300}],period)
+    expect(totals.essential).toBe(5000)
+    expect(remaining(allocation,totals)).toEqual({food:13000,leisure:23423})
+  })
+  it('取引編集と削除、元取引に紐付く返金を反映する',()=>{
+    const allocation=allocate(56760,{...initial().rules,fixed:5000},30)
+    const net=(...rows:Transaction[])=>remaining(allocation,spending(rows,period))
+    expect(net(expense).leisure).toBe(21723)
+    expect(net({...expense,category:'food',amount:1000})).toEqual({food:12000,leisure:23723})
+    expect(net({...expense,deletedAt:stamp}).leisure).toBe(23723)
+    const refund={...expense,id:'de09ceb8-9dc3-4e8e-932f-d606824522b5',kind:'refund' as const,amount:700,original:expense.id}
+    expect(net(expense,refund).leisure).toBe(22423)
+  })
+})
+describe('期間とバックアップ',()=>{
+  it('31日締めをうるう年・平年の月末に丸める',()=>{
+    expect(periodFor('2024-02-28',31)).toEqual({start:'2024-01-31',end:'2024-02-29'})
+    expect(periodFor('2024-02-29',31)).toEqual({start:'2024-02-29',end:'2024-03-31'})
+    expect(periodFor('2025-02-28',31)).toEqual({start:'2025-02-28',end:'2025-03-31'})
+    expect(within('2024-02-29',periodFor('2024-02-28',31))).toBe(false)
+    expect(within('2024-02-29',periodFor('2024-02-29',31))).toBe(true)
+  })
+  it('給与日の変更後も保存済み期間を保持し、次の期間と重複しない',()=>{
+    const data=initial()
+    data.budgets.push({period,rules:data.rules,income:56760,confirmedAt:stamp})
+    data.rules={...data.rules,payday:31}
+    expect(activePeriod(data,'2026-12-24')).toEqual(period)
+    expect(activePeriod(data,'2026-12-25')).toEqual({start:'2026-12-25',end:'2026-12-31'})
+  })
+  it('暦月表示と給与日基準は記録のIDと件数を変更しない',()=>{
+    const rows=[expense]
+    const original=structuredClone(rows)
+    spending(rows,period)
+    spending(rows,periodFor(expense.on,1))
+    expect(rows).toEqual(original)
+  })
+  it('バックアップを往復し、未知の版・重複・孤立した返金を拒否する',()=>{
+    const data={...initial(),transactions:[expense]}
+    expect(decode(JSON.stringify(data))).toEqual(data)
+    expect(()=>decode(JSON.stringify({...data,schemaVersion:2}))).toThrow()
+    expect(()=>decode(JSON.stringify({...data,transactions:[expense,expense]}))).toThrow()
+    expect(()=>decode(JSON.stringify({...data,transactions:[{...expense,kind:'refund',original:expense.id}]}))).toThrow()
+  })
+})

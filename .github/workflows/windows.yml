@@ -1,0 +1,32 @@
+name: Windows インストーラー
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nsis:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - name: Rust ツールチェーン
+        run: rustup show
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib
+      - name: NSIS をビルド
+        run: npm run tauri build -- --bundles nsis -- --locked
+      - uses: actions/upload-artifact@v6
+        with:
+          name: okane-haibun-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error

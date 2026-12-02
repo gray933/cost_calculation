@@ -1,0 +1,11 @@
+node_modules/
+dist/
+target/
+*.db*
+*.sqlite*
+*.csv
+*.backup.json
+.env*
+*.pem
+*.key
+*.pfx
