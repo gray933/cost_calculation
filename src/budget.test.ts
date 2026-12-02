@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activePeriod, allocate, days, decode, incomeTotal, initial, periodFor, remaining, spending, within, type Income, type Transaction } from './budget'
+import { activePeriod, allocate, days, decode, incomeTotal, initial, otherIncomeTotal, periodFor, remaining, spending, within, type Income, type Transaction } from './budget'
 
 const period = {start:'2026-11-25',end:'2026-12-25'}
 const stamp = '2026-12-01T00:00:00.000Z'
@@ -73,4 +73,27 @@ it('支払日の月末丸めと、実際に期間内にある支払予定の確�
   const p=periodFor('2025-02-28',31)
   const rules={...initial().rules,scheduled:[{id:expense.id,day:31,amount:5000,label:'架空の支払い'}]}
   expect(allocate(56760,rules,days(p.start,p.end),p).fixed).toBe(5000)
+})
+
+it('固定費の超過分だけを控除し、返金で超過が解消すると予算残額も戻る',()=>{
+  const budget=allocate(56760,{...initial().rules,fixed:5000},30)
+  const fixed={...expense,category:'essential' as const,amount:6500}
+  const refund={...expense,id:'de09ceb8-9dc3-4e8e-932f-d606824522b5',kind:'refund' as const,amount:2000,original:fixed.id}
+  expect(remaining(budget,spending([fixed],period)).leisure).toBe(22223)
+  expect(remaining(budget,spending([fixed,refund],period)).leisure).toBe(23723)
+  expect(remaining(budget,spending([{...fixed,amount:40000}],period)).leisure).toBe(-11277)
+})
+
+it('その他の収入の集計から削除済みと期間外の取引を除く',()=>{
+  const income={...expense,kind:'income' as const}
+  expect(otherIncomeTotal([expense,income,{...income,deletedAt:stamp},{...income,on:period.end}],period)).toBe(income.amount)
+})
+
+it('期間別の昼食回数がない旧形式を保持し、0回を含む新しい指定を復元できる',()=>{
+  const data=initial()
+  data.budgets.push({period,rules:data.rules,income:56760,confirmedAt:stamp})
+  expect(decode(JSON.stringify(data))).toEqual(data)
+  data.budgets[0].mealOverride=0
+  expect(decode(JSON.stringify(data)).budgets[0].mealOverride).toBe(0)
+  expect(()=>decode(JSON.stringify({...data,budgets:[{...data.budgets[0],mealOverride:32}]}))).toThrow()
 })

@@ -20,7 +20,7 @@ const rules = z.object({
 const period = z.object({start:date,end:date}).refine(p=>p.start<p.end)
 const income = z.object({id,amount:yen.min(1),on:date,name:z.string().max(120),status:z.enum(['planned','received']),period:date,assignedOn:date,createdAt:z.iso.datetime(),updatedAt:z.iso.datetime()})
 const transaction = z.object({id,amount:yen.min(1),on:date,merchant:z.string().max(120),memo:z.string().max(500),category,kind,original:id.nullable(),createdAt:z.iso.datetime(),updatedAt:z.iso.datetime(),deletedAt:z.iso.datetime().optional()})
-const snapshot = z.object({period,rules,income:z.number().int().min(0).max(1_000_000_000_000), confirmedAt:z.iso.datetime()})
+const snapshot = z.object({period,rules,mealOverride:z.number().int().min(0).max(31).optional(),income:z.number().int().min(0).max(1_000_000_000_000), confirmedAt:z.iso.datetime()})
 export const dataSchema = z.object({
   schemaVersion:z.literal(1), step:z.number().int().min(0).max(3), rules,
   incomes:z.array(income).max(10000), transactions:z.array(transaction).max(10000), budgets:z.array(snapshot).max(3000),
@@ -104,8 +104,13 @@ export function spending(transactions:Transaction[], p:Period) {
   }
   return totals
 }
+// Other income is recorded for reporting; only received payroll funds allocation.
+export function otherIncomeTotal(transactions:Transaction[], p:Period) {
+  return transactions.reduce((sum,t)=>t.kind==='income'&&!t.deletedAt&&within(t.on,p) ? sum+t.amount : sum,0)
+}
 export function remaining(a:ReturnType<typeof allocate>, totals:ReturnType<typeof spending>) {
-  return {food:a.food-totals.food,leisure:a.leisure-totals.leisure-totals.other}
+  const essentialOverrun = Math.max(0, totals.essential-a.fixed)
+  return {food:a.food-totals.food,leisure:a.leisure-totals.leisure-totals.other-essentialOverrun}
 }
 export const decode = (text:string) => dataSchema.parse(JSON.parse(text))
 

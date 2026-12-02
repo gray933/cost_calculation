@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { activePeriod, allocate, categories, dataSchema, days, decode, incomeTotal, kinds, periodFor, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
+import { activePeriod, allocate, categories, dataSchema, days, decode, incomeTotal, kinds, otherIncomeTotal, periodFor, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
 import { exportBackup, isTauri, openData, pickBackup, writeData } from './store'
 
 const amount = (n:number) => n.toLocaleString('ja-JP')+'円'
@@ -7,9 +7,11 @@ const signed = (n:number) => (n>0?'+':'')+amount(n)
 const displayDate = (d:string) => d.replaceAll('-','/')
 const range = (p:Period) => displayDate(p.start)+' 〜 '+displayDate(new Date(Date.parse(p.end)-86400000).toISOString().slice(0,10))
 const stamps = () => new Date().toISOString()
-const periodAllocation = (data:Data,p:Period, useSaved=true) => {
-  const saved=useSaved ? data.budgets.find(b=>b.period.start===p.start) : undefined
-  return allocate(saved?.income ?? incomeTotal(data.incomes,p),saved?.rules ?? data.rules,days(p.start,p.end),p)
+const snapshotFor = (data:Data,p:Period) => data.budgets.find(b=>b.period.start===p.start)
+const periodAllocation = (data:Data,p:Period) => {
+  const saved=snapshotFor(data,p)
+  const rules=saved?.rules ?? data.rules
+  return allocate(saved?.income ?? incomeTotal(data.incomes,p),{...rules,mealCount:saved?.mealOverride ?? rules.mealCount},days(p.start,p.end),p)
 }
 const allocationKeys = {food:'昼食費',fixed:'固定費・必要経費',reserve:'予備費',savings:'貯金予定',leisure:'娯楽費'} as const
 type Tab = 'ホーム'|'履歴'|'分析'|'設定'
@@ -36,7 +38,7 @@ function RulesForm({rules,onSubmit,basic=false, action}:{rules:Rules,onSubmit:(r
       <NumberField label="主な給与日（毎月）" value={value.payday} onChange={v=>set('payday',v ?? NaN)} min={1} max={31}/>
       <NumberField label="昼食1回あたり（円）" value={value.mealPrice} onChange={v=>set('mealPrice',v ?? NaN)}/>
       <NumberField label="昼食を取る日数（週）" value={value.mealsPerWeek} onChange={v=>set('mealsPerWeek',v ?? NaN)} max={7}/>
-      <NumberField label="期間内の昼食回数（空欄で自動）" value={value.mealCount} onChange={v=>set('mealCount',v)} max={31} optional/>
+      <NumberField label="毎期間の昼食回数の初期値（空欄で自動）" value={value.mealCount} onChange={v=>set('mealCount',v)} max={31} optional/>
       <NumberField label="固定費の合計（円・空欄で未設定）" value={value.fixed} onChange={v=>set('fixed',v)} optional/>
       <NumberField label="その他必要経費（円）" value={value.necessary} onChange={v=>set('necessary',v ?? NaN)}/>
     </div>
@@ -91,25 +93,43 @@ function IncomeForm({data,row,onSubmit}:{data:Data,row?:Income,onSubmit:(i:Incom
 }
 function TransactionForm({data,row,onSubmit}:{data:Data,row?:Transaction,onSubmit:(t:Transaction)=>void}) {
   const [kind,setKind]=useState<Transaction['kind']>(row?.kind ?? 'expense')
+  const [details,setDetails]=useState(!!row)
+  const day=today()
   return <form onSubmit={e=>{
     e.preventDefault()
     const fields=new FormData(e.currentTarget)
-    onSubmit({id:row?.id ?? crypto.randomUUID(),createdAt:row?.createdAt ?? stamps(),updatedAt:stamps(),kind,on:String(fields.get('on')),amount:Number(fields.get('amount')),merchant:String(fields.get('merchant')).trim(),memo:String(fields.get('memo')).trim(),category:(fields.get('category') ?? 'other') as Transaction['category'],original:kind==='refund'?String(fields.get('original')):null})
+    onSubmit({
+      id:row?.id ?? crypto.randomUUID(),createdAt:row?.createdAt ?? stamps(),updatedAt:stamps(),
+      kind,on:String(fields.get('on') ?? day),amount:Number(fields.get('amount')),
+      merchant:String(fields.get('merchant') ?? '').trim(),memo:String(fields.get('memo') ?? '').trim(),
+      category:(fields.get('category') ?? 'other') as Transaction['category'],
+      original:kind==='refund'?String(fields.get('original')):null,
+    })
   }}>
     <div className="fields">
-      <label>種類<select value={kind} onChange={e=>setKind(e.target.value as Transaction['kind'])}>{Object.entries(kinds).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
-      <label>金額（円）<input name="amount" type="number" inputMode="numeric" min={1} max={100000000} required defaultValue={row?.amount}/></label>
-      <label>日付<input name="on" type="date" required min="1900-02-01" max={today()} defaultValue={row?.on ?? today()}/></label>
-      <label>店舗・名前（任意）<input name="merchant" maxLength={120} defaultValue={row?.merchant}/></label>
+      <label>金額（円）<input autoFocus name="amount" type="number" inputMode="numeric" min={1} max={100000000} required defaultValue={row?.amount}/></label>
       {kind==='expense' && <label>分類<select name="category" defaultValue={row?.category ?? 'other'}>{Object.entries(categories).map(([id,name])=><option value={id} key={id}>{name}</option>)}</select></label>}
-      {kind==='refund' && <label>元の支出<select name="original" required defaultValue={row?.original ?? ''}><option value="">支出を選択</option>{data.transactions.filter(t=>t.kind==='expense'&&!t.deletedAt&&t.id!==row?.id).map(t=><option key={t.id} value={t.id}>{t.on} {t.merchant || categories[t.category]} {amount(t.amount)}</option>)}</select></label>}
-      <label>メモ（任意）<input name="memo" maxLength={500} defaultValue={row?.memo}/></label>
     </div>
-    <button>取引を保存</button>
+    {!row && !details && kind==='expense' && <p className="muted">初期の日付は今日（{displayDate(day)}）です。</p>}
+    {!row && <button type="button" className="subtle" aria-expanded={details} aria-controls="transaction-details" onClick={()=>setDetails(!details)}>詳細（種類・日付・メモなど）</button>}
+    <div id="transaction-details" hidden={!details}>
+      <div className="fields">
+        <label>種類<select value={kind} onChange={e=>setKind(e.target.value as Transaction['kind'])}>{Object.entries(kinds).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
+        <label>日付<input name="on" type="date" required min="1900-02-01" max={day} defaultValue={row?.on ?? day} onInvalid={()=>setDetails(true)}/></label>
+        <label>店舗・名前（任意）<input name="merchant" maxLength={120} defaultValue={row?.merchant}/></label>
+        {kind==='refund' && <label>元の支出<select name="original" onInvalid={()=>setDetails(true)} required defaultValue={row?.original ?? ''}><option value="">支出を選択</option>{data.transactions.filter(t=>t.kind==='expense'&&!t.deletedAt&&t.id!==row?.id).map(t=><option key={t.id} value={t.id}>{t.on} {t.merchant || categories[t.category]} {amount(t.amount)}</option>)}</select></label>}
+        <label>メモ（任意）<input name="memo" maxLength={500} defaultValue={row?.memo}/></label>
+      </div>
+    </div>
+    {!details && kind!=='expense' && <p className="muted">{kinds[kind]}</p>}
+    {kind==='income' && <p className="notice">その他の収入は履歴と分析に記録されます。予算の自動配分には入金済み給与を使います。</p>}
+    <div className="actions"><button>取引を保存</button></div>
   </form>
 }
+
 function Allocation({data,p,previous}:{data:Data,p:Period,previous?:Data}) {
-  const current=periodAllocation(data,p,false)
+  const current=periodAllocation(data,p)
+  const rules=snapshotFor(data,p)?.rules ?? data.rules
   const planned=incomeTotal(data.incomes,p,'planned')
   const before=previous ? periodAllocation(previous,p) : undefined
   return <div className="allocation">
@@ -118,8 +138,8 @@ function Allocation({data,p,previous}:{data:Data,p:Period,previous?:Data}) {
       const key=k as keyof typeof allocationKeys
       return <div key={k}><dt>{label}</dt><dd>{amount(current[key])}{before&&current[key]!==before[key]&&<small> {signed(current[key]-before[key])}</small>}</dd></div>
     })}</dl>
-    <p className="muted">昼食 {current.meals}回 × {amount(data.rules.mealPrice)}。必要なお金と予備費を確保し、残りを貯金と娯楽に分けます。貯金予定は送金実績と別です。</p>
-    {data.rules.fixed===null&&<p className="notice">固定費が未設定です。固定費を0円として試算しています。</p>}
+    <p className="muted">昼食 {current.meals}回 × {amount(rules.mealPrice)}。必要なお金と予備費を確保し、残りを貯金と娯楽に分けます。貯金予定は送金実績と別です。</p>
+    {rules.fixed===null&&<p className="notice">固定費が未設定です。固定費を0円として試算しています。</p>}
     {current.shortage>0&&<p className="notice">必要なお金が {amount(current.shortage)} 不足しています。</p>}
     {planned>0&&<p className="muted">入金予定 {amount(planned)}（配分に含みません）</p>}
   </div>
@@ -132,6 +152,7 @@ export function App() {
   const lock=useRef(false)
   const [tab,setTab]=useState<Tab>('ホーム')
   const [editor,setEditor]=useState<Editor>()
+  const [mealEdit,setMealEdit]=useState<{period:Period,count:number|null}>()
   const [proposal,setProposal]=useState<Proposal>()
   const [dialog,setDialog]=useState<Dialog>()
   const [accepted,setAccepted]=useState(false)
@@ -148,18 +169,20 @@ export function App() {
   const now=today()
   const current=activePeriod(data,now)
   const selected=activePeriod(data,on)
-  const selectedRules=data.budgets.find(b=>b.period.start===selected.start)?.rules ?? data.rules
+  const selectedSnapshot=snapshotFor(data,selected)
+  const selectedRules=selectedSnapshot?.rules ?? data.rules
   const upcoming=scheduledPayments(selectedRules,selected).filter(cost=>cost.on>=now)
   const p=view==='month'?periodFor(on,1):selected
   const allocation=periodAllocation(data,selected)
   const totals=spending(data.transactions,p)
   const paydayTotals=view==='month'?spending(data.transactions,selected):totals
   const balance=remaining(allocation,paydayTotals)
+  const fixedDifference=allocation.fixed-paydayTotals.essential
   const live=data.transactions.filter(t=>!t.deletedAt).sort((a,b)=>b.on.localeCompare(a.on)||b.createdAt.localeCompare(a.createdAt))
   const usedIncome=data.incomes.filter(i=>view==='month'?within(i.on,p):i.period===p.start)
   const visibleTransactions=live.filter(t=>within(t.on,p)&&(!dateFilter||t.on===dateFilter)&&(filter==='all'||t.category===filter)&&[t.merchant,t.memo,kinds[t.kind],categories[t.category]].join(' ').includes(search.trim()))
   const isClosed=(period:Period)=>period.end<=now
-  const fixedUnchecked=proposal ? proposal.periods.some(q=>(isClosed(q)?data.budgets.find(b=>b.period.start===q.start)?.rules ?? proposal.next.rules:proposal.next.rules).fixed===null) : data.rules.fixed===null
+  const fixedUnchecked=proposal ? proposal.periods.some(q=>snapshotFor(proposal.next,q)?.rules.fixed===null) : data.rules.fixed===null
 
   async function save(next:Data, note='保存しました。', canUndo=false) {
     if(lock.current) return
@@ -181,22 +204,26 @@ export function App() {
       setBusy(false)
     }
   }
-  function preview(next:Data,periods:Period[],title:string,detail?:string) {
+  function preview(next:Data,periods:Period[],title:string,detail?:string,mealChange?:{count:number|null}) {
+    const starts=new Set(periods.map(q=>q.start))
+    const budgets=next.budgets.filter(b=>!starts.has(b.period.start))
+    for(const q of periods) {
+      const existing=snapshotFor(data,q)
+      const rules=(mealChange || isClosed(q)) && existing ? existing.rules : next.rules
+      const override=mealChange ? mealChange.count ?? undefined : existing?.mealOverride
+      budgets.push({
+        period:q,rules,income:mealChange && existing ? existing.income : incomeTotal(next.incomes,q),confirmedAt:stamps(),
+        ...(override===undefined ? {} : {mealOverride:override}),
+      })
+    }
     setError('')
     setEditor(undefined)
+    setMealEdit(undefined)
     setAccepted(false)
-    setProposal({next,periods,title,detail})
+    setProposal({next:{...next,budgets},periods,title,detail})
   }
   function approve() {
-    if(!proposal) return
-    const next=proposal.next
-    const starts=new Set(proposal.periods.map(q=>q.start))
-    const budgets=next.budgets.filter(b=>!starts.has(b.period.start))
-    for(const q of proposal.periods) {
-      const existing=data.budgets.find(b=>b.period.start===q.start)
-      budgets.push({period:q,rules:isClosed(q)&&existing?existing.rules:next.rules,income:incomeTotal(next.incomes,q),confirmedAt:stamps()})
-    }
-    void save({...next,budgets},'予算を確定しました。',data.step===3)
+    if(proposal) void save(proposal.next,'予算を確定しました。',data.step===3)
   }
   function incomeChange(row:Income,remove=false) {
     const old=data.incomes.find(i=>i.id===row.id)
@@ -301,16 +328,18 @@ export function App() {
           <div className="title-row"><div><h1>ホーム</h1><p className="muted">{range(selected)} {within(now,selected)?' · 残り '+days(now,selected.end)+'日':isClosed(selected)?' · 終了':' · 開始前'}</p></div><label className="date-control">予算期間を選ぶ<input aria-label="予算期間を選ぶ" type="date" min="1900-02-01" max="9998-11-30" value={on} onChange={e=>e.target.value&&setOn(e.target.value)}/></label></div>
           <section className="hero"><p>自由に使えるお金</p><div className="hero-amount">{amount(balance.leisure)}</div><small>娯楽費の予算残額 · 残高未設定</small>
             {allocation.shortage>0&&<p>必要なお金の不足 {amount(allocation.shortage)}</p>}
-            {balance.leisure<0&&<p>娯楽費の予算を超えています</p>}
+            {fixedDifference<0&&<p>固定費・必要経費の超過 {amount(-fixedDifference)} を反映済み</p>}
+            {balance.leisure<0&&<p>自由に使える予算を超えています</p>}
           </section>
           <div className="metrics">{[['昼食費の残り',balance.food],['貯金予定',allocation.savings],['予備費',allocation.reserve],['期間内の入金済み給与',allocation.income]].map(([label,n])=><div key={label} className="metric"><span>{label}</span><strong className={Number(n)<0?'negative':''}>{amount(Number(n))}</strong></div>)}</div>
           <div className="actions"><button onClick={()=>openEditor({type:'income'})}>給与を登録</button><button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button>
             {!data.budgets.some(b=>b.period.start===selected.start)&&<button className="secondary" onClick={()=>preview(data,[selected],'この期間の予算を確定')}>予算を確定</button>}
           </div>
-          {(data.budgets.find(b=>b.period.start===selected.start)?.rules ?? data.rules).fixed===null&&<p className="muted">固定費は未設定です。設定から登録できます。</p>}
+          {selectedRules.fixed===null&&<p className="muted">固定費は未設定です。設定から登録できます。</p>}
+          <p className="muted">昼食 {allocation.meals}回{selectedSnapshot?.mealOverride!==undefined?'（この期間の指定）':''} <button className="subtle" onClick={()=>setMealEdit({period:selected,count:selectedSnapshot?.mealOverride ?? null})}>この期間の昼食回数を変更</button></p>
           <div className="columns"><section><h2>最近の支出</h2>{records(live.filter(t=>t.kind==='expense'&&within(t.on,selected)).slice(0,4),false)}</section>
           <section><h2>入金予定</h2>{incomeList(data.incomes.filter(i=>i.status==='planned'&&i.period===selected.start))}</section></div>
-          <section><h2>今後の支払予定</h2>{upcoming.length?<ul className="record-list">{upcoming.map(cost=><li key={cost.id+cost.on}><div><strong>{cost.label}</strong><small>{displayDate(cost.on)}</small></div><strong>{amount(cost.amount)}</strong></li>)}</ul>:<p className="muted">この期間に登録された支払予定はありません。</p>}<p className="muted">固定費・必要経費の予算 {amount(allocation.fixed)}</p></section>
+          <section><h2>今後の支払予定</h2>{upcoming.length?<ul className="record-list">{upcoming.map(cost=><li key={cost.id+cost.on}><div><strong>{cost.label}</strong><small>{displayDate(cost.on)}</small></div><strong>{amount(cost.amount)}</strong></li>)}</ul>:<p className="muted">この期間に登録された支払予定はありません。</p>}<p className="muted">固定費・必要経費の予算 {amount(allocation.fixed)} · 実績 {amount(paydayTotals.essential)} · 予算残額 {amount(fixedDifference)}</p></section>
           <p className="muted">期間をまたぐ予算の繰り越しはありません。</p>
         </>}
         {(tab==='履歴'||tab==='分析')&&<>
@@ -321,7 +350,7 @@ export function App() {
           </div>
           <p className="muted">{range(p)} {view==='month'?' · 入金日・取引日で集計':''}</p>
           {tab==='履歴'?<>
-            <section><div className="title-row"><h2>給与</h2><button className="secondary" onClick={()=>openEditor({type:'income'})}>給与を登録</button></div>{incomeList(usedIncome)}</section>
+            <section><div className="title-row"><h2>給与</h2><button className="secondary" onClick={()=>openEditor({type:'income'})}>給与を登録</button></div>{incomeList(usedIncome)}<p className="muted">自動配分の対象は入金済み給与です。その他の収入は取引に記録します。</p></section>
             <section><div className="title-row"><h2>取引</h2><button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button></div>
               <div className="fields"><label>店舗・メモで検索<input value={search} onChange={e=>setSearch(e.target.value)} type="search"/></label>
               <label>日付で絞り込み<input type="date" value={dateFilter} onChange={e=>setDateFilter(e.target.value)}/></label>
@@ -329,6 +358,7 @@ export function App() {
               {records(visibleTransactions,true)}
             </section></>:<section><h2>支出の内訳</h2><dl>{Object.entries(totals).map(([key,n])=><div key={key}><dt>{categories[key as keyof typeof categories]}</dt><dd>{amount(n)}</dd></div>)}
               <div><dt>入金済み給与</dt><dd>{amount(usedIncome.filter(i=>i.status==='received').reduce((sum,i)=>sum+i.amount,0))}</dd></div>
+              <div><dt>その他の収入（配分対象外）</dt><dd>{amount(otherIncomeTotal(data.transactions,p))}</dd></div>
               {view==='payday'&&<><div><dt>貯金予定</dt><dd>{amount(allocation.savings)}</dd></div><div><dt>固定費・必要経費の予算との差</dt><dd>{signed(allocation.fixed-totals.essential)}</dd></div></>}
               {view==='month'&&<div><dt>前月の支出合計（返金控除後）</dt><dd>{amount(Object.values(spending(data.transactions,periodFor(new Date(Date.parse(p.start)-86400000).toISOString().slice(0,10),1))).reduce((sum,n)=>sum+n,0))}</dd></div>}
             </dl></section>}
@@ -348,13 +378,20 @@ export function App() {
       {error&&<p role="alert" className="notice">{error}</p>}
       {editor.type==='income'?<IncomeForm data={data} row={editor.row} onSubmit={incomeChange}/>:<TransactionForm data={data} row={editor.row} onSubmit={transactionChange}/>}
     </Modal>}
+    {mealEdit&&<Modal title="この期間の昼食回数を変更" onClose={()=>setMealEdit(undefined)}>
+      <p>{range(mealEdit.period)}。空欄に戻すと、この期間の予算ルールに従います。</p>
+      <form onSubmit={e=>{
+        e.preventDefault()
+        preview(data,[mealEdit.period],'昼食回数変更後の予算',isClosed(mealEdit.period)?'過去の期間の確定済み予算を更新します。':undefined,mealEdit)
+      }}>
+        <NumberField label="この期間の昼食回数" value={mealEdit.count} max={31} optional onChange={count=>setMealEdit({...mealEdit,count})}/>
+        <button>変更後の予算を確認</button>
+      </form>
+    </Modal>}
     {proposal&&<Modal title={proposal.title} onClose={()=>{if(!busy){setProposal(undefined);setError('')}}}>
       {error&&<p role="alert" className="notice">{error}</p>}
       {proposal.detail&&<p>{proposal.detail}</p>}
-      {proposal.periods.map(q=>{
-        const saved=data.budgets.find(b=>b.period.start===q.start)
-        return <Allocation key={q.start} p={q} data={isClosed(q)&&saved?{...proposal.next,rules:saved.rules}:proposal.next} previous={data.step===3?data:undefined}/>
-      })}
+      {proposal.periods.map(q=><Allocation key={q.start} p={q} data={proposal.next} previous={data.step===3?data:undefined}/>)}
       {fixedUnchecked&&<label className="check"><input type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)}/>未設定の固定費を0円として確定する</label>}
       <button disabled={busy||(fixedUnchecked&&!accepted)} onClick={approve}>変更を確定</button>
     </Modal>}
