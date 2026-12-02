@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { activePeriod, allocate, categories, dataSchema, days, decode, hasLunchExpense, incomeTotal, isLunchDay, kinds, lastPeriodDay, lunchAllowance, migratePeriods, otherIncomeTotal, periodAnchor, salaryMonth, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
-import { CloudPanel } from './CloudPanel'
+import { WindowsSync } from './WindowsSync'
 import { exportBackup, isTauri, openData, pickBackup, writeData } from './store'
 
 const amount = (n:number) => n.toLocaleString('ja-JP')+'円'
@@ -363,6 +363,7 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
     <header className="top"><div className="shell brand"><span className="mark" aria-hidden="true">¥</span><span>おかね配分</span>{data.step===3&&<small>家計の予算管理</small>}</div></header>
     <main className="shell">
       {syncStatus}
+      {!readOnly&&isTauri()&&data.step===3&&<WindowsSync local={{data,revision}} settings={tab==='設定'} home={tab==='ホーム'}/>}
       {error&&<p role="alert" className="notice">{error}</p>}
       {message&&<div className="status" role="status">{message} {undo&&<button className="subtle" disabled={busy} onClick={()=>void save(undo,'元に戻しました。')}>元に戻す</button>}</div>}
       {data.step<3 ? <div className="onboarding">
@@ -454,7 +455,6 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
             </div>
           </section>
         </>}
-        {!readOnly&&isTauri()&&<div hidden={tab!=='設定'}><CloudPanel local={{data,revision}}/></div>}
       </>}
     </main>
     {data.step===3&&<nav className="bottom" aria-label="メインメニュー"><div className="shell">{(['ホーム','履歴','分析','設定'] as const).filter(name=>!readOnly || name!=='設定').map((name,i)=><button key={name} aria-current={tab===name?'page':undefined} onClick={()=>{setTab(name);setError('');window.scrollTo(0,0)}}><span aria-hidden="true">{['⌂','☷','▥','⚙'][i]}</span>{name}</button>)}</div></nav>}

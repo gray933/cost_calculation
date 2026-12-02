@@ -87,14 +87,68 @@ async fn import_backup(app: AppHandle) -> Result<Option<String>, String> {
     .map_err(|_| "復元ファイルの読み込みに失敗しました。")?
 }
 
+#[derive(Default)]
+struct SyncFileLock(std::sync::Mutex<Option<fs::File>>);
+
+#[cfg(windows)]
+fn claim_sync(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let path = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "同期設定の保存場所を開けません。")?;
+    let state = app.state::<SyncFileLock>();
+    let mut slot = state.0.lock().map_err(|_| "同期設定を開けません。")?;
+    if slot.is_none() {
+        fs::create_dir_all(&path).map_err(|_| "同期設定の保存場所を作れません。")?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.join("cloud-sync.lock"))
+            .map_err(|_| "同期設定を開けません。")?;
+        file.try_lock()
+            .map_err(|_| "別のウィンドウで同期設定が開かれています。")?;
+        *slot = Some(file);
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+fn load_sync_state(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    return okane_haibun::protected_sync::read(&claim_sync(&app)?)
+        .map_err(|_| "Windowsで保護された同期設定を読み込めません。".into());
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("安全な同期設定の保存はWindows版で利用できます。".into())
+    }
+}
+
+#[tauri::command]
+fn save_sync_state(app: AppHandle, body: String) -> Result<(), String> {
+    #[cfg(windows)]
+    return okane_haibun::protected_sync::write(&claim_sync(&app)?, &body)
+        .map_err(|_| "Windowsで保護された同期設定を保存できません。".into());
+    #[cfg(not(windows))]
+    {
+        let _ = (app, body);
+        Err("安全な同期設定の保存はWindows版で利用できます。".into())
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(SyncFileLock::default())
         .invoke_handler(tauri::generate_handler![
             load,
             save,
             export_backup,
-            import_backup
+            import_backup,
+            load_sync_state,
+            save_sync_state
         ])
         .run(tauri::generate_context!())
         .expect("failed to start application");

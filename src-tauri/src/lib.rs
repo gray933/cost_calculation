@@ -1,3 +1,6 @@
+#[cfg(windows)]
+pub mod protected_sync;
+
 use rusqlite::{Connection, TransactionBehavior};
 use serde::Serialize;
 use std::{fs, io::Write, path::Path, time::Duration};

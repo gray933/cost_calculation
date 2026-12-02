@@ -1,3 +1,4 @@
+/// <reference types="node" />
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -6,11 +7,16 @@ import { App } from './App'
 import { initial } from './budget'
 import { cloudConfig } from './cloud'
 import { CloudPanel } from './CloudPanel'
+import { WindowsSync } from './WindowsSync'
+import { webcrypto } from 'node:crypto'
+import { invoke } from '@tauri-apps/api/core'
+
+vi.mock('@tauri-apps/api/core',()=>({invoke:vi.fn(),isTauri:()=>true}))
 
 const url='https://fictional.supabase.co'
 const key='sb_publishable_fictional'
 const stamp='2026-12-02T00:00:00Z'
-const auth={access_token:'fictional-user-token',user:{email:'test@example.test'}}
+const auth={access_token:'fictional-user-token',refresh_token:'fictional-refresh',expires_in:3600,user:{id:'00000000-0000-4000-8000-000000000001',email:'test@example.test'}}
 const data={...initial(),step:3}
 const fetchMock=()=>vi.fn<typeof fetch>().mockImplementation(async(input)=>{
   const path=new URL(String(input)).pathname
@@ -41,18 +47,32 @@ it('設定先はHTTPSとSupabase公開用キーに限定する',()=>{
 it('Windows側は有効化と確認の両方がそろうまで家計を送信しない',async()=>{
   const fetcher=fetchMock()
   vi.stubGlobal('fetch',fetcher)
+  vi.stubGlobal('crypto',webcrypto)
+  let protectedRecord:string|null=null
+  vi.mocked(invoke).mockImplementation(async(command,args)=>{
+    if(command==='load_sync_state') return protectedRecord as never
+    if(command==='save_sync_state') {protectedRecord=String((args as {body:string}).body);return undefined as never}
+    if(command==='load') return {revision:7,body:JSON.stringify(data)} as never
+    throw new Error(command)
+  })
   const user=userEvent.setup()
-  render(<CloudPanel local={{data,revision:7}}/>)
-  await login(user)
-  const check=screen.getByRole('button',{name:'送信内容を確認'}) as HTMLButtonElement
-  expect(check.disabled).toBe(true)
-  await user.click(screen.getByRole('checkbox'))
-  await user.click(check)
-  const send=await screen.findByRole('button',{name:'送信を確定'})
-  expect(screen.getByText(/クラウドデータを、このWindowsの記録で置き換えます/)).toBeDefined()
+  render(<WindowsSync local={{data,revision:7}} settings home={false}/>)
+  await user.type(await screen.findByLabelText('Supabase プロジェクトURL'),url)
+  await user.type(screen.getByLabelText('公開用キー'),key)
+  await user.type(screen.getByLabelText('メールアドレス'),auth.user.email)
+  await user.type(screen.getByLabelText('パスワード'),'fictional-password')
+  await user.click(screen.getByRole('button',{name:'ログイン'}))
+  const enabled=await screen.findByRole('checkbox')
+  expect((enabled as HTMLInputElement).checked).toBe(false)
+  expect(fetcher.mock.calls.filter(([path])=>String(path).includes('/rest/'))).toHaveLength(0)
+  await user.click(enabled)
+  const send=await screen.findByRole('button',{name:'Windowsの記録で自動同期を開始'})
+  expect(screen.getByText(/Windowsの記録で置き換えて/)).toBeDefined()
   expect(fetcher.mock.calls.filter(([path])=>String(path).includes('/rpc/'))).toHaveLength(0)
   await user.click(send)
-  await screen.findByText('Windowsのデータを送信しました。')
+  await screen.findByText(/同期済み · 最終同期/)
+  expect(protectedRecord).toContain('fictional-refresh')
+  expect(protectedRecord).not.toContain('fictional-password')
   const [request]=fetcher.mock.calls.filter(([path])=>String(path).includes('/rpc/'))
   expect(JSON.parse(String(request[1]?.body))).toEqual({expected_revision:2,payload:data})
   expect(request[1]).toMatchObject({redirect:'error',cache:'no-store',headers:{Authorization:'Bearer '+auth.access_token}})
@@ -69,6 +89,9 @@ it('PWAは閲覧専用で、通信失敗時は古い可能性を明示しログ�
   expect(screen.queryByRole('button',{name:'支出を追加'})).toBeNull()
   expect(screen.queryByRole('button',{name:'設定'})).toBeNull()
   expect(screen.queryByRole('button',{name:/送信を/})).toBeNull()
+  const readsBefore=fetcher.mock.calls.length
+  window.dispatchEvent(new Event('focus'))
+  await waitFor(()=>expect(fetcher.mock.calls.length).toBe(readsBefore+1))
   await user.click(screen.getByRole('button',{name:'履歴'}))
   expect(screen.getByRole('heading',{name:'取引'})).toBeDefined()
   fetcher.mockRejectedValueOnce(new Error('offline'))
