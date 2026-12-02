@@ -168,8 +168,9 @@ export function App() {
     setError('')
     setMessage('')
     try {
-      const nextRevision=await writeData(next,revision)
-      setDoc({data:next,revision:nextRevision})
+      const validated=dataSchema.parse(next)
+      const nextRevision=await writeData(validated,revision)
+      setDoc({data:validated,revision:nextRevision})
       setEditor(undefined);setDialog(undefined);setProposal(undefined)
       setUndo(canUndo?data:undefined)
       setMessage(note)
@@ -244,7 +245,7 @@ export function App() {
       return
     }
     next.incomes=next.incomes.map(i=>{
-      if(data.budgets.some(b=>b.period.start===i.period) || i.period<current.start && data.step===3) return i
+      if(data.budgets.some(b=>b.period.start===i.period)) return i
       return {...i,period:activePeriod(next,i.assignedOn).start}
     })
     if(data.step<3) {
@@ -264,6 +265,7 @@ export function App() {
       setError('バックアップの形式・バージョン、または記録の整合性を確認できませんでした。')
     }
   }
+  const restoreControl=()=>isTauri()?<button className="secondary" onClick={async()=>{try{setError('');const body=await pickBackup();if(body!==null)restore(body)}catch(e){setError(String(e))}}}>バックアップを選ぶ</button>:<label className="file-button">バックアップを選ぶ<input type="file" accept=".json,application/json" onChange={async e=>{const f=e.target.files?.[0];e.target.value='';if(f)try{if(f.size>32*1024*1024)throw new Error('バックアップが大きすぎます。');restore(await f.text())}catch(error){setError(String(error))}}}/></label>
   const incomeList=(rows:Income[])=>rows.length ? <ul className="record-list">{[...rows].sort((a,b)=>b.on.localeCompare(a.on)).map(i=><li key={i.id}>
     <div><strong>{i.name || '給与'}</strong><small>{displayDate(i.on)} · {i.status==='received'?'入金済み':'入金予定'}</small></div><strong>{amount(i.amount)}</strong>
     <div className="row-actions"><button className="subtle" onClick={()=>setEditor({type:'income',row:i})} aria-label={(i.name||'給与')+'を編集'}>編集</button><button className="subtle" onClick={()=>incomeChange(i,true)} aria-label={(i.name||'給与')+'を削除'}>削除</button></div>
@@ -283,6 +285,7 @@ export function App() {
         <ol className="steps">{['給与','必要なお金','予算の確認'].map((label,i)=><li key={label} aria-current={i===data.step?'step':undefined}>{label}</li>)}</ol>
         {data.step===0&&<section><h1>給与を登録</h1><p>手取りを入力すると、昼食費や貯金、自由に使えるお金を自動で計算します。</p>{incomeList(data.incomes)}
           <div className="actions"><button onClick={()=>openEditor({type:'income'})}>給与を登録</button><button className="secondary" disabled={busy} onClick={()=>void save({...data,step:1},'')}>{data.incomes.length?'次へ':'給与の登録を後にする'}</button></div>
+          {data.incomes.length===0&&<div className="actions">{restoreControl()}</div>}
         </section>}
         {data.step===1&&<section><h1>必要なお金を確認</h1><p>毎月必要なお金を入力します。固定費は後から設定できます。</p><RulesForm rules={data.rules} onSubmit={changeRules} basic action="配分を確認"/><button className="subtle" disabled={busy} onClick={()=>void save({...data,step:0},'')}>戻る</button></section>}
         {data.step===2&&<section><h1>自動配分を確認</h1><Allocation data={data} p={current}/>
@@ -334,7 +337,7 @@ export function App() {
           <h1>設定</h1><section><h2>予算のルール</h2><RulesForm key={revision} rules={data.rules} onSubmit={changeRules} action="変更後の予算を確認"/></section>
           <section><h2>バックアップと復元</h2><p>JSONファイルには家計の記録が含まれます。自分だけがアクセスできる場所に保管してください。</p>
             <div className="actions"><button className="secondary" onClick={async()=>{try{setError('');if(await exportBackup(data,'okane-'+now+'.backup.json'))setMessage('バックアップを書き出しました。')}catch(e){setError(String(e))}}}>バックアップを保存</button>
-            {isTauri()?<button className="secondary" onClick={async()=>{try{setError('');const body=await pickBackup();if(body!==null)restore(body)}catch(e){setError(String(e))}}}>バックアップを選ぶ</button>:<label className="file-button">バックアップを選ぶ<input type="file" accept=".json,application/json" onChange={async e=>{const f=e.target.files?.[0];e.target.value='';if(f)try{if(f.size>32*1024*1024)throw new Error('バックアップが大きすぎます。');restore(await f.text())}catch(error){setError(String(error))}}}/></label>}
+            {restoreControl()}
             </div>
           </section>
         </>}

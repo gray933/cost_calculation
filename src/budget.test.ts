@@ -68,3 +68,9 @@ describe('期間とバックアップ',()=>{
     expect(()=>decode(JSON.stringify({...data,transactions:[{...expense,kind:'refund',original:expense.id}]}))).toThrow()
   })
 })
+
+it('支払日の月末丸めと、実際に期間内にある支払予定の確保',()=>{
+  const p=periodFor('2025-02-28',31)
+  const rules={...initial().rules,scheduled:[{id:expense.id,day:31,amount:5000,label:'架空の支払い'}]}
+  expect(allocate(56760,rules,days(p.start,p.end),p).fixed).toBe(5000)
+})
