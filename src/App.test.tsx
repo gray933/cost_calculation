@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
-import { initial, lunchAllowance, periodFor, today, type Data } from './budget'
+import { activePeriod, initial, lunchAllowance, today, type Data } from './budget'
 import { openData } from './store'
 
 beforeEach(()=>{
@@ -13,7 +13,7 @@ beforeEach(()=>{
     HTMLDialogElement.prototype.showModal=function(){this.open=true}
   }
 })
-afterEach(()=>{cleanup();vi.restoreAllMocks()})
+afterEach(()=>{cleanup();vi.useRealTimers();vi.restoreAllMocks()})
 
 it('初回に給与を登録し、予算確定、支出、再起動、編集・削除まで操作できる',async()=>{
   const user=userEvent.setup()
@@ -47,7 +47,6 @@ it('初回に給与を登録し、予算確定、支出、再起動、編集・�
   await screen.findByText('架空書店')
   await user.click(screen.getByRole('button',{name:'履歴'}))
   const txId=(await openData()).data.transactions[0].id
-  await user.click(screen.getByRole('button',{name:'暦月'}))
   expect((await openData()).data.transactions.map(t=>t.id)).toEqual([txId])
   await user.click(screen.getByRole('button',{name:'架空書店を編集'}))
   const edit=within(screen.getByRole('dialog',{name:'取引を編集'}))
@@ -110,8 +109,8 @@ function budgetFixture():Data {
   const data=initial()
   data.step=3
   data.rules.fixed=5000
-  const period=periodFor(today(),data.rules.payday)
-  const prior=periodFor(new Date(Date.parse(period.start)-86400000).toISOString().slice(0,10),data.rules.payday)
+  const period=activePeriod(data,today())
+  const prior=activePeriod(data,new Date(Date.parse(period.start)-86400000).toISOString().slice(0,10))
   data.budgets=[period,prior].map(period=>({period,rules:data.rules,income:56760,confirmedAt:new Date().toISOString()}))
   localStorage.setItem('okane-haibun-development',JSON.stringify({revision:1,body:JSON.stringify(data)}))
   return data
@@ -172,7 +171,7 @@ it('期間の昼食回数を0回に変更・保存し、他期間と全体設定
   await waitFor(async()=>expect((await openData()).data.budgets.every(b=>b.mealOverride===undefined)).toBe(true))
 })
 
-it('昼食支出の登録・編集・削除で目安を更新し、暦月切替の影響を受けない',async()=>{
+it('昼食支出の登録・編集・削除で目安を更新し、同じ期間の履歴から確認できる',async()=>{
   const data=budgetFixture()
   const user=userEvent.setup()
   const p=data.budgets[0].period
@@ -192,7 +191,6 @@ it('昼食支出の登録・編集・削除で目安を更新し、暦月切替�
   expect(read(/^1日あたり/)).toBe('0円')
   expect(read(/^残りの昼食予定回数/)).toBe(scheduled)
   await user.click(screen.getByRole('button',{name:'履歴'}))
-  await user.click(screen.getByRole('button',{name:'暦月'}))
   await user.click(screen.getByRole('button',{name:'支出を編集'}))
   dialog=within(screen.getByRole('dialog'))
   await user.clear(dialog.getByLabelText('金額（円）'))
@@ -275,4 +273,54 @@ it.each([0,5500])('資金不足時は昼食の必要予算と配分可能額を�
   const funded=Math.max(0,income-5000)
   expect(allowance).toBe(Math.floor(funded/lunches)+'円')
   expect(lunch.getByText(new RegExp(income===0?'入金済み給与がありません':'給与が不足しています'))).toBeDefined()
+})
+
+it('11月30日入金を12月の予算に割り当て、閲覧版も同じ履歴を表示する',async()=>{
+  vi.setSystemTime(new Date('2026-12-02T03:00:00Z'))
+  const data=budgetFixture()
+  const user=userEvent.setup()
+  const first=render(<App/>)
+  await user.click(await screen.findByRole('button',{name:'給与を登録'}))
+  const dialog=within(screen.getByRole('dialog'))
+  const received='2026-11-30'
+  const targetMonth='2026-12'
+  await user.type(dialog.getByLabelText('手取り金額（円）'),'56760')
+  await user.type(dialog.getByLabelText('収入名（任意）'),'月を指定した給与')
+  fireEvent.change(dialog.getByLabelText('入金日'),{target:{value:received}})
+  fireEvent.change(dialog.getByLabelText('この給与を使う月'),{target:{value:targetMonth}})
+  expect(dialog.getByText(new RegExp(targetMonth.replace('-','/')+'/01'))).toBeDefined()
+  await user.click(dialog.getByRole('button',{name:'給与を保存'}))
+  await user.click(await screen.findByRole('button',{name:'変更を確定'}))
+  await screen.findByText('予算を確定しました。')
+  const saved=(await openData()).data
+  expect(saved.incomes[0]).toMatchObject({on:received,period:targetMonth+'-01',assignedOn:targetMonth+'-01',amount:56760})
+  expect(saved.transactions).toEqual(data.transactions)
+  first.unmount()
+  render(<App snapshot={saved}/>)
+  await user.click(screen.getByRole('button',{name:'履歴'}))
+  fireEvent.change(screen.getByLabelText('表示期間を選ぶ'),{target:{value:targetMonth+'-01'}})
+  expect(screen.getByText('月を指定した給与')).toBeDefined()
+  expect(screen.getByText('暦月基準')).toBeDefined()
+})
+
+it('既存の確定予算の基準変更は確認まで保存せず、確定後も旧予算を保管する',async()=>{
+  const previous=budgetFixture()
+  delete previous.rules.periodBasis
+  previous.rules.payday=30
+  previous.budgets=previous.budgets.map(b=>({...b,period:activePeriod({...previous,budgets:[]},b.period.start)}))
+  localStorage.setItem('okane-haibun-development',JSON.stringify({revision:1,body:JSON.stringify(previous)}))
+  const user=userEvent.setup()
+  render(<App/>)
+  await user.click(await screen.findByRole('button',{name:'設定'}))
+  await user.selectOptions(screen.getByLabelText('予算期間の基準'),'calendar')
+  await user.click(screen.getByRole('button',{name:'変更後の予算を確認'}))
+  const dialog=within(await screen.findByRole('dialog',{name:'予算期間の移行を確認'}))
+  expect(dialog.getByText(/^変更前の予算/)).toBeDefined()
+  expect(dialog.getByText(/^変更後の予算/)).toBeDefined()
+  expect((await openData()).data).toEqual(previous)
+  await user.click(dialog.getByRole('button',{name:'変更を確定'}))
+  await screen.findByText('予算を確定しました。')
+  const {data}=await openData()
+  expect(data.rules.periodBasis).toBe('calendar')
+  expect(data.periodArchive?.[0].budgets).toEqual(previous.budgets)
 })

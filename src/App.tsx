@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { activePeriod, allocate, categories, dataSchema, days, decode, hasLunchExpense, incomeTotal, isLunchDay, kinds, lunchAllowance, otherIncomeTotal, periodFor, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
+import { activePeriod, allocate, categories, dataSchema, days, decode, hasLunchExpense, incomeTotal, isLunchDay, kinds, lastPeriodDay, lunchAllowance, migratePeriods, otherIncomeTotal, periodAnchor, salaryMonth, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
 import { CloudPanel } from './CloudPanel'
 import { exportBackup, isTauri, openData, pickBackup, writeData } from './store'
 
 const amount = (n:number) => n.toLocaleString('ja-JP')+'円'
 const signed = (n:number) => (n>0?'+':'')+amount(n)
 const displayDate = (d:string) => d.replaceAll('-','/')
-const range = (p:Period) => displayDate(p.start)+' 〜 '+displayDate(new Date(Date.parse(p.end)-86400000).toISOString().slice(0,10))
+const range = (p:Period) => displayDate(p.start)+' 〜 '+displayDate(lastPeriodDay(p))
 const stamps = () => new Date().toISOString()
 const snapshotFor = (data:Data,p:Period) => data.budgets.find(b=>b.period.start===p.start)
 const periodAllocation = (data:Data,p:Period) => {
@@ -18,7 +18,7 @@ const weekdays = [{day:1,label:'月曜'},{day:2,label:'火曜'},{day:3,label:'�
 const allocationKeys = {food:'昼食費',fixed:'固定費・必要経費',reserve:'予備費',savings:'貯金予定',leisure:'娯楽費'} as const
 type Tab = 'ホーム'|'履歴'|'分析'|'設定'
 type Editor = {type:'income',row?:Income}|{type:'transaction',row?:Transaction}
-type Proposal = {next:Data,periods:Period[],title:string, detail?:string}
+type Proposal = {next:Data,periods:Period[],title:string, detail?:string, previousPeriods?:Period[]}
 type Dialog = {title:string,content:ReactNode, action:string, run:()=>void}
 
 function Modal({title,children,onClose}:{title:string,children:ReactNode,onClose:()=>void}) {
@@ -39,7 +39,10 @@ function RulesForm({rules,onSubmit,basic=false, action}:{rules:Rules,onSubmit:(r
   const set=<K extends keyof Rules>(key:K,v:Rules[K])=>setValue(prev=>({...prev,[key]:v}))
   return <form onSubmit={e=>{e.preventDefault();onSubmit(value)}}>
     <div className="fields">
-      <NumberField label="主な給与日（毎月）" value={value.payday} onChange={v=>set('payday',v ?? NaN)} min={1} max={31}/>
+      <label>予算期間の基準<select value={value.periodBasis ?? 'payday'} onChange={e=>set('periodBasis',e.target.value as Rules['periodBasis'])}>
+        <option value="calendar">暦月基準（おすすめ）</option><option value="payday">給与日基準</option>
+      </select></label>
+      {value.periodBasis!=='calendar'&&<NumberField label="主な給与日（毎月）" value={value.payday} onChange={v=>set('payday',v ?? NaN)} min={1} max={31}/>}
       <NumberField label="昼食1回あたり（円）" value={value.mealPrice} onChange={v=>set('mealPrice',v ?? NaN)}/>
       {(!value.lunchWeekdays || basic)&&<NumberField label="昼食を取る日数（週）" value={value.mealsPerWeek} onChange={v=>set('mealsPerWeek',v ?? NaN)} max={7}/>}
       <NumberField label="毎期間の昼食回数の初期値（空欄で自動）" value={value.mealCount} onChange={v=>set('mealCount',v)} max={31} optional/>
@@ -91,13 +94,16 @@ function RulesForm({rules,onSubmit,basic=false, action}:{rules:Rules,onSubmit:(r
 }
 function IncomeForm({data,row,onSubmit}:{data:Data,row?:Income,onSubmit:(i:Income)=>void}) {
   const [on,setOn]=useState(row?.on ?? today())
-  const [periodDate,setPeriodDate]=useState(row?.assignedOn ?? on)
-  const [periodTouched,setPeriodTouched]=useState(!!row)
+  const originalMonth=row ? salaryMonth(data,row) : undefined
+  const [month,setMonth]=useState(originalMonth ?? on.slice(0,7))
+  const [monthTouched,setMonthTouched]=useState(!!row)
   const [status,setStatus]=useState<Income['status']>(row?.status ?? 'received')
-  const period=activePeriod(data,periodDate)
+  const validMonth=/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month) && month>='1900-02' && month<='9998-11'
+  const periodDate=row && month===originalMonth ? row.assignedOn : month+'-01'
+  const period=validMonth ? activePeriod(data,row && month===originalMonth ? row.period : periodDate) : undefined
   return <form onSubmit={e=>{
     e.preventDefault()
-    if(status==='received' && on>today()) return
+    if(!period || status==='received' && on>today()) return
     const fields=new FormData(e.currentTarget)
     onSubmit({id:row?.id ?? crypto.randomUUID(),createdAt:row?.createdAt ?? stamps(),updatedAt:stamps(),amount:Number(fields.get('amount')),name:String(fields.get('name')).trim(),on,status,period:period.start,assignedOn:periodDate})
   }}>
@@ -105,10 +111,10 @@ function IncomeForm({data,row,onSubmit}:{data:Data,row?:Income,onSubmit:(i:Incom
       <label>手取り金額（円）<input autoFocus name="amount" type="number" inputMode="numeric" required min={1} max={100000000} defaultValue={row?.amount}/></label>
       <label>収入名（任意）<input name="name" maxLength={120} defaultValue={row?.name} placeholder="例：アルバイト"/></label>
       <label>入金状況<select value={status} onChange={e=>setStatus(e.target.value as Income['status'])}><option value="received">入金済み</option><option value="planned">入金予定</option></select></label>
-      <label>{status==='received'?'入金日':'入金予定日'}<input type="date" required min="1900-02-01" max={status==='received'?today():'9998-11-30'} value={on} onChange={e=>{setOn(e.target.value);if(!periodTouched && e.target.value)setPeriodDate(e.target.value)}}/></label>
-      <label>割り当てる期間に含まれる日<input type="date" required min="1900-02-01" max="9998-11-30" value={periodDate} onChange={e=>{if(e.target.value){setPeriodDate(e.target.value);setPeriodTouched(true)}}}/></label>
+      <label>{status==='received'?'入金日':'入金予定日'}<input type="date" required min="1900-02-01" max={status==='received'?today():'9998-11-30'} value={on} onChange={e=>{setOn(e.target.value);if(!monthTouched && e.target.value)setMonth(e.target.value.slice(0,7))}}/></label>
+      <label>この給与を使う月<input type="month" required min="1900-02" max="9998-11" value={month} onChange={e=>{setMonth(e.target.value);setMonthTouched(true)}}/></label>
     </div>
-    <p className="muted">割り当て先は {range(period)}。入金予定は自由に使えるお金に加算されません。</p>
+    <p className="muted">{period&&<>割り当て先は {range(period)}。</>}入金予定は自由に使えるお金に加算されません。</p>
     <button>給与を保存</button>
   </form>
 }
@@ -178,7 +184,6 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
   const [proposal,setProposal]=useState<Proposal>()
   const [dialog,setDialog]=useState<Dialog>()
   const [accepted,setAccepted]=useState(false)
-  const [view,setView]=useState<'payday'|'month'>('payday')
   const [now,setNow]=useState(today)
   const [chosenDate,setOn]=useState<string>()
   const [chosenLunchDate,setLunchDate]=useState<string>()
@@ -203,15 +208,14 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
   const selectedSnapshot=snapshotFor(data,selected)
   const selectedRules=selectedSnapshot?.rules ?? data.rules
   const upcoming=scheduledPayments(selectedRules,selected).filter(cost=>cost.on>=now)
-  const p=view==='month'?periodFor(on,1):selected
+  const p=selected
   const allocation=periodAllocation(data,selected)
   const totals=spending(data.transactions,p)
-  const paydayTotals=view==='month'?spending(data.transactions,selected):totals
-  const balance=remaining(allocation,paydayTotals)
+  const balance=remaining(allocation,totals)
   const lunchRules={...selectedRules,mealCount:selectedSnapshot?.mealOverride ?? selectedRules.mealCount}
   const lunchFundingLimited=allocation.income===0 || allocation.shortage>0
-  const fundedLunch=Math.min(allocation.food,Math.max(0,allocation.income-Math.max(allocation.fixed,paydayTotals.essential)))
-  const usableLunch=allocation.income===0 ? 0 : Math.max(0,fundedLunch-paydayTotals.food)
+  const fundedLunch=Math.min(allocation.food,Math.max(0,allocation.income-Math.max(allocation.fixed,totals.essential)))
+  const usableLunch=allocation.income===0 ? 0 : Math.max(0,fundedLunch-totals.food)
   const completedDates=data.lunchCompletedDates ?? []
   const lunch=lunchAllowance(lunchFundingLimited?usableLunch:balance.food,lunchRules,selected,now,completedDates)
   const lastLunchDate=now<selected.end ? now : new Date(Date.parse(selected.end)-86400000).toISOString().slice(0,10)
@@ -219,9 +223,9 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
   const lunchCompleted=completedDates.includes(lunchDate)
   const lunchCandidate=hasLunchExpense(data.transactions,lunchDate)
   const dayHasLunchPlan=isLunchDay(lunchDate,lunchRules) && allocation.meals>0
-  const fixedDifference=allocation.fixed-paydayTotals.essential
+  const fixedDifference=allocation.fixed-totals.essential
   const live=data.transactions.filter(t=>!t.deletedAt).sort((a,b)=>b.on.localeCompare(a.on)||b.createdAt.localeCompare(a.createdAt))
-  const usedIncome=data.incomes.filter(i=>view==='month'?within(i.on,p):i.period===p.start)
+  const usedIncome=data.incomes.filter(i=>i.period===p.start)
   const visibleTransactions=live.filter(t=>within(t.on,p)&&(!dateFilter||t.on===dateFilter)&&(filter==='all'||t.category===filter)&&[t.merchant,t.memo,kinds[t.kind],categories[t.category]].join(' ').includes(search.trim()))
   const isClosed=(period:Period)=>period.end<=now
   const fixedUnchecked=proposal ? proposal.periods.some(q=>snapshotFor(proposal.next,q)?.rules.fixed===null) : data.rules.fixed===null
@@ -309,8 +313,20 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
   }
   function changeRules(rules:Rules) {
     const next={...data,rules}
-    if(!dataSchema.safeParse(next).success) {
+    if(!dataSchema.safeParse({...next,budgets:[],incomes:[]}).success) {
       setError('設定の入力内容を確認してください。')
+      return
+    }
+    if(data.step===3 && (periodAnchor(data.rules)!==periodAnchor(rules) || (data.rules.periodBasis==='calendar') !== (rules.periodBasis==='calendar'))) {
+      try {
+        const migrated=migratePeriods(data,rules,now,stamps())
+        const previousPeriods=[...new Map([current,...data.budgets.map(b=>b.period),...data.incomes.map(i=>activePeriod(data,i.period))].map(q=>[q.start,q])).values()]
+        setAccepted(false)
+        setError('')
+        setProposal({next:migrated,periods:migrated.budgets.map(b=>b.period),previousPeriods,title:'予算期間の移行を確認'})
+      } catch(e) {
+        setError(e instanceof Error && e.name!=='ZodError'?e.message:'移行後の予算期間を確認できませんでした。')
+      }
       return
     }
     next.incomes=next.incomes.map(i=>{
@@ -321,9 +337,7 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
       void save({...next,step:2})
     } else {
       const nextPeriod=activePeriod(next,now)
-      const detail=data.rules.payday!==rules.payday&&data.budgets.some(b=>within(now,b.period))
-        ? '新しい給与日は、次の未確定期間から適用されます。' : undefined
-      preview(next,[nextPeriod],'設定と予算の変更',detail)
+      preview(next,[nextPeriod],'設定と予算の変更')
     }
   }
   const restore=(body:string)=>{
@@ -336,7 +350,7 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
   }
   const restoreControl=()=>isTauri()?<button className="secondary" onClick={async()=>{try{setError('');const body=await pickBackup();if(body!==null)restore(body)}catch(e){setError(String(e))}}}>バックアップを選ぶ</button>:<label className="file-button">バックアップを選ぶ<input type="file" accept=".json,application/json" onChange={async e=>{const f=e.target.files?.[0];e.target.value='';if(f)try{if(f.size>32*1024*1024)throw new Error('バックアップが大きすぎます。');restore(await f.text())}catch(error){setError(String(error))}}}/></label>
   const incomeList=(rows:Income[])=>rows.length ? <ul className="record-list">{[...rows].sort((a,b)=>b.on.localeCompare(a.on)).map(i=><li key={i.id}>
-    <div><strong>{i.name || '給与'}</strong><small>{displayDate(i.on)} · {i.status==='received'?'入金済み':'入金予定'}</small></div><strong>{amount(i.amount)}</strong>
+    <div><strong>{i.name || '給与'}</strong><small>{displayDate(i.on)} · {salaryMonth(data,i).replace('-', '年')}月分 · {i.status==='received'?'入金済み':'入金予定'}</small></div><strong>{amount(i.amount)}</strong>
     {!readOnly&&<div className="row-actions"><button className="subtle" onClick={()=>setEditor({type:'income',row:i})} aria-label={(i.name||'給与')+'を編集'}>編集</button><button className="subtle" onClick={()=>incomeChange(i,true)} aria-label={(i.name||'給与')+'を削除'}>削除</button></div>}
   </li>)}</ul>:<p className="muted">この期間の給与はまだありません。</p>
   const records=(rows:Transaction[],editable:boolean)=>rows.length?<ul className="record-list">{rows.map(t=><li key={t.id}>
@@ -368,7 +382,7 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
         </section>}
       </div> : <>
         {tab==='ホーム'&&<>
-          <div className="title-row"><div><h1>ホーム</h1><p className="muted">{range(selected)} {within(now,selected)?' · 残り '+days(now,selected.end)+'日':isClosed(selected)?' · 終了':' · 開始前'}</p></div><label className="date-control">予算期間を選ぶ<input aria-label="予算期間を選ぶ" type="date" min="1900-02-01" max="9998-11-30" value={on} onChange={e=>e.target.value&&setOn(e.target.value)}/></label></div>
+          <div className="title-row"><div><h1>ホーム</h1><p className="muted">{data.rules.periodBasis==='calendar'?'暦月基準':'給与日基準'} · {range(selected)} {within(now,selected)?' · 残り '+days(now,selected.end)+'日':isClosed(selected)?' · 終了':' · 開始前'}</p></div><label className="date-control">予算期間を選ぶ<input aria-label="予算期間を選ぶ" type="date" min="1900-02-01" max="9998-11-30" value={on} onChange={e=>e.target.value&&setOn(e.target.value)}/></label></div>
           <section className="hero"><p>自由に使えるお金</p><div className="hero-amount">{amount(balance.leisure)}</div><small>娯楽費の予算残額 · 残高未設定</small>
             {allocation.shortage>0&&<p>必要なお金の不足 {amount(allocation.shortage)}</p>}
             {fixedDifference<0&&<p>固定費・必要経費の超過 {amount(-fixedDifference)} を反映済み</p>}
@@ -409,16 +423,16 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
           <p className="muted">昼食 {allocation.meals}回{selectedSnapshot?.mealOverride!==undefined?'（この期間の指定）':''} {!readOnly&&<button className="subtle" onClick={()=>setMealEdit({period:selected,count:selectedSnapshot?.mealOverride ?? null})}>この期間の昼食回数を変更</button>}</p>
           <div className="columns"><section><h2>最近の支出</h2>{records(live.filter(t=>t.kind==='expense'&&within(t.on,selected)).slice(0,4),false)}</section>
           <section><h2>入金予定</h2>{incomeList(data.incomes.filter(i=>i.status==='planned'&&i.period===selected.start))}</section></div>
-          <section><h2>今後の支払予定</h2>{upcoming.length?<ul className="record-list">{upcoming.map(cost=><li key={cost.id+cost.on}><div><strong>{cost.label}</strong><small>{displayDate(cost.on)}</small></div><strong>{amount(cost.amount)}</strong></li>)}</ul>:<p className="muted">この期間に登録された支払予定はありません。</p>}<p className="muted">固定費・必要経費の予算 {amount(allocation.fixed)} · 実績 {amount(paydayTotals.essential)} · 予算残額 {amount(fixedDifference)}</p></section>
+          <section><h2>今後の支払予定</h2>{upcoming.length?<ul className="record-list">{upcoming.map(cost=><li key={cost.id+cost.on}><div><strong>{cost.label}</strong><small>{displayDate(cost.on)}</small></div><strong>{amount(cost.amount)}</strong></li>)}</ul>:<p className="muted">この期間に登録された支払予定はありません。</p>}<p className="muted">固定費・必要経費の予算 {amount(allocation.fixed)} · 実績 {amount(totals.essential)} · 予算残額 {amount(fixedDifference)}</p></section>
           <p className="muted">期間をまたぐ予算の繰り越しはありません。</p>
         </>}
         {(tab==='履歴'||tab==='分析')&&<>
           <h1>{tab}</h1>
           <div className="title-row">
-            <div className="segmented" aria-label="集計期間の基準"><button aria-pressed={view==='payday'} onClick={()=>{setView('payday');setDateFilter('')}}>給与日基準</button><button aria-pressed={view==='month'} onClick={()=>{setView('month');setDateFilter('')}}>暦月</button></div>
+            <strong>{data.rules.periodBasis==='calendar'?'暦月基準':'給与日基準'}</strong>
             <label className="date-control">表示期間を選ぶ<input type="date" min="1900-02-01" max="9998-11-30" value={on} onChange={e=>{if(e.target.value){setOn(e.target.value);setDateFilter('')}}}/></label>
           </div>
-          <p className="muted">{range(p)} {view==='month'?' · 入金日・取引日で集計':''}</p>
+          <p className="muted">{range(p)}</p>
           {tab==='履歴'?<>
             <section><div className="title-row"><h2>給与</h2>{!readOnly&&<button className="secondary" onClick={()=>openEditor({type:'income'})}>給与を登録</button>}</div>{incomeList(usedIncome)}<p className="muted">自動配分の対象は入金済み給与です。その他の収入は取引に記録します。</p></section>
             <section><div className="title-row"><h2>取引</h2>{!readOnly&&<button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button>}</div>
@@ -429,8 +443,7 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
             </section></>:<section><h2>支出の内訳</h2><dl>{Object.entries(totals).map(([key,n])=><div key={key}><dt>{categories[key as keyof typeof categories]}</dt><dd>{amount(n)}</dd></div>)}
               <div><dt>入金済み給与</dt><dd>{amount(usedIncome.filter(i=>i.status==='received').reduce((sum,i)=>sum+i.amount,0))}</dd></div>
               <div><dt>その他の収入（配分対象外）</dt><dd>{amount(otherIncomeTotal(data.transactions,p))}</dd></div>
-              {view==='payday'&&<><div><dt>貯金予定</dt><dd>{amount(allocation.savings)}</dd></div><div><dt>固定費・必要経費の予算との差</dt><dd>{signed(allocation.fixed-totals.essential)}</dd></div></>}
-              {view==='month'&&<div><dt>前月の支出合計（返金控除後）</dt><dd>{amount(Object.values(spending(data.transactions,periodFor(new Date(Date.parse(p.start)-86400000).toISOString().slice(0,10),1))).reduce((sum,n)=>sum+n,0))}</dd></div>}
+              <div><dt>貯金予定</dt><dd>{amount(allocation.savings)}</dd></div><div><dt>固定費・必要経費の予算との差</dt><dd>{signed(allocation.fixed-totals.essential)}</dd></div>
             </dl></section>}
         </>}
         {!readOnly&&tab==='設定'&&<>
@@ -462,7 +475,19 @@ export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}
     {proposal&&<Modal title={proposal.title} onClose={()=>{if(!busy){setProposal(undefined);setError('')}}}>
       {error&&<p role="alert" className="notice">{error}</p>}
       {proposal.detail&&<p>{proposal.detail}</p>}
-      {proposal.periods.map(q=><Allocation key={q.start} p={q} data={proposal.next} previous={data.step===3?data:undefined}/>)}
+      {proposal.previousPeriods ? <>
+        <p>給与は表示されている使用月に、支出は取引日に基づいて組み直します。元の確定予算・割り当てはバックアップに保存されます。範囲が変わる期間は現在入力したルールで再計算し、個別の昼食回数指定は移行前の記録に保存します。</p>
+        {[{label:'変更前',source:data,periods:proposal.previousPeriods},{label:'変更後',source:proposal.next,periods:proposal.periods}].map(group=><details key={group.label} open>
+          <summary>{group.label}の予算（{group.periods.length}期間）</summary>
+          {group.periods.map(q=>{
+            const actual=spending(group.source.transactions,q)
+            const left=remaining(periodAllocation(group.source,q),actual)
+            return <div key={q.start}><Allocation p={q} data={group.source}/>
+              <p className="muted">昼食残額 {amount(left.food)} · 自由費残額 {amount(left.leisure)} · 支出実績（返金控除後） {amount(Object.values(actual).reduce((sum,n)=>sum+n,0))}</p>
+            </div>
+          })}
+        </details>)}
+      </> : proposal.periods.map(q=><Allocation key={q.start} p={q} data={proposal.next} previous={data.step===3?data:undefined}/>)}
       {fixedUnchecked&&<label className="check"><input type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)}/>未設定の固定費を0円として確定する</label>}
       <button disabled={busy||(fixedUnchecked&&!accepted)} onClick={approve}>変更を確定</button>
     </Modal>}

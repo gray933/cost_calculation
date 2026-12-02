@@ -51,7 +51,7 @@ export async function readCloud(session:Session,withDocument:boolean,signal?:Abo
 }
 export async function publishCloud(session:Session,expected:number,data:Data) {
   if(data.step!==3) throw new Error('Windows版で最初の設定を完了してください。')
-  const payload=dataSchema.parse({...data,transactions:data.transactions.filter(t=>!t.deletedAt)})
+  const payload=dataSchema.parse({...data,periodArchive:undefined,transactions:data.transactions.filter(t=>!t.deletedAt)})
   if(new TextEncoder().encode(JSON.stringify(payload)).length>bytes) throw new Error('家計データが同期可能なサイズを超えています。')
   return z.number().int().positive().parse(await request(session.config,'/rest/v1/rpc/publish_household_snapshot',{
     token:session.token,body:{expected_revision:expected,payload},

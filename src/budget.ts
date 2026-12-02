@@ -12,6 +12,7 @@ const kind = z.enum(['expense','income','transfer','refund'])
 export const presets = {'バランス':[25,45,65], '貯金重視':[40,60,80], '自由費重視':[10,25,45]} as const
 const scheduledCost = z.object({id,label:z.string().trim().min(1).max(120),amount:yen.min(1),day:z.number().int().min(1).max(31)})
 const rules = z.object({
+  periodBasis:z.enum(['calendar','payday']).optional(),
   payday:z.number().int().min(1).max(31), mealPrice:yen, mealsPerWeek:z.number().int().min(0).max(7),
   lunchWeekdays:z.array(z.number().int().min(0).max(6)).max(7).refine(v=>new Set(v).size===v.length).optional(),
   lunchDaysOff:z.array(date).max(366).refine(v=>new Set(v).size===v.length).optional(),
@@ -24,6 +25,10 @@ const income = z.object({id,amount:yen.min(1),on:date,name:z.string().max(120),s
 const transaction = z.object({id,amount:yen.min(1),on:date,merchant:z.string().max(120),memo:z.string().max(500),category,kind,original:id.nullable(),createdAt:z.iso.datetime(),updatedAt:z.iso.datetime(),deletedAt:z.iso.datetime().optional()})
 const snapshot = z.object({period,rules,mealOverride:z.number().int().min(0).max(31).optional(),income:z.number().int().min(0).max(1_000_000_000_000), confirmedAt:z.iso.datetime()})
 export const dataSchema = z.object({
+  periodArchive:z.array(z.object({
+    changedAt:z.iso.datetime(), rules, budgets:z.array(snapshot).max(3000),
+    assignments:z.array(income.pick({id:true,period:true,assignedOn:true})).max(10000),
+  })).optional(),
   schemaVersion:z.literal(1), lunchCompletedDates:z.array(date).refine(v=>new Set(v).size===v.length).optional(), step:z.number().int().min(0).max(3), rules,
   incomes:z.array(income).max(10000), transactions:z.array(transaction).max(10000), budgets:z.array(snapshot).max(3000),
 }).superRefine((data, ctx) => {
@@ -31,6 +36,10 @@ export const dataSchema = z.object({
   if (new Set([...data.incomes, ...data.transactions].map(row=>row.id)).size !== data.incomes.length + data.transactions.length) invalid('記録のIDが重複しています')
   const budgets = [...data.budgets].sort((a,b)=>a.period.start.localeCompare(b.period.start))
   if (budgets.some((b,i)=>i>0 && budgets[i-1].period.end>b.period.start)) invalid('確定した予算期間が重複しています')
+  if(data.rules.periodBasis==='calendar') {
+    if(budgets.some(({period:p})=>p.start!==p.start.slice(0,7)+'-01' || p.end!==periodFor(p.start,1).end)) invalid('暦月基準の予算期間は月初から月末までです')
+    if(data.incomes.some(row=>row.period!==row.assignedOn.slice(0,7)+'-01')) invalid('給与の使用月と予算期間が一致しません')
+  }
   const byId = new Map(data.transactions.map(t=>[t.id,t]))
   const refunded = new Map<string,number>()
   for (const t of data.transactions) {
@@ -53,7 +62,7 @@ export type Transaction = z.infer<typeof transaction>
 export type Snapshot = z.infer<typeof snapshot>
 export const initial = ():Data=>({
   schemaVersion:1,step:0,incomes:[],transactions:[],budgets:[],
-  rules:{payday:25,mealPrice:500,mealsPerWeek:6,mealCount:null,fixed:null,necessary:0,reserveMode:'percent',reservePercent:5,reserveFixed:0,rates:[25,45,65],scheduled:[]},
+  rules:{periodBasis:'calendar',payday:25,mealPrice:500,mealsPerWeek:6,mealCount:null,fixed:null,necessary:0,reserveMode:'percent',reservePercent:5,reserveFixed:0,rates:[25,45,65],scheduled:[]},
 })
 
 function anchor(year:number, month:number, day:number) {
@@ -65,12 +74,14 @@ export function periodFor(on:string, day:number):Period {
   const current = anchor(year,month-1,day)
   return on < current ? {start:anchor(year,month-2,day),end:current} : {start:current,end:anchor(year,month,day)}
 }
+export const periodAnchor = (rules:Rules) => rules.periodBasis==='calendar' ? 1 : rules.payday
+export const lastPeriodDay = (p:Period) => new Date(Date.parse(p.end)-86400000).toISOString().slice(0,10)
 export const days = (start:string,end:string) => (Date.parse(end)-Date.parse(start))/86_400_000
 export const within = (on:string,p:Period) => p.start<=on && on<p.end
 export function activePeriod(data:Data,on:string):Period {
   const saved = data.budgets.find(b=>within(on,b.period))
   if(saved) return saved.period
-  const p=periodFor(on,data.rules.payday)
+  const p=periodFor(on,periodAnchor(data.rules))
   for(const b of data.budgets) {
     if (b.period.end<=on && b.period.end>p.start) p.start=b.period.end
     if (b.period.start>on && b.period.start<p.end) p.end=b.period.start
@@ -79,6 +90,45 @@ export function activePeriod(data:Data,on:string):Period {
 }
 export const incomeTotal = (incomes:Income[],p:Period,status:Income['status']='received') =>
   incomes.filter(i=>i.period===p.start && i.status===status).reduce((sum,i)=>sum+i.amount,0)
+
+// A payday period is named for the month containing its final day.
+export const salaryMonth = (data:Data,row:Income) => lastPeriodDay(activePeriod(data,row.period)).slice(0,7)
+
+export function migratePeriods(data:Data,rules:Rules,on:string,changedAt:string):Data {
+  const anchorDay=periodAnchor(rules)
+  const replacement=(date:string)=>periodFor(date,anchorDay)
+  const incomes=data.incomes.map(row=>{
+    const assignedOn=salaryMonth(data,row)+'-01'
+    return {...row,assignedOn,period:replacement(assignedOn).start}
+  })
+  const periods=new Map<string,Period>()
+  const add=(q:Period)=>{
+    periods.set(q.start,q)
+    if(periods.size>3000) throw new Error('移行対象の予算期間が多すぎます。')
+  }
+  add(replacement(on))
+  for(const row of incomes) add(replacement(row.assignedOn))
+  for(const saved of data.budgets) {
+    for(let q=replacement(saved.period.start);q.start<saved.period.end;q=replacement(q.end)) add(q)
+  }
+  const archive={
+    changedAt,rules:data.rules,budgets:data.budgets,
+    assignments:data.incomes.map(({id,period,assignedOn})=>({id,period,assignedOn})),
+  }
+  const oldByStart=new Map(data.budgets.map(saved=>[saved.period.start,saved]))
+  const budgets=[...periods.values()].sort((a,b)=>a.start.localeCompare(b.start)).map(period=>{
+    const old=oldByStart.get(period.start)
+    const unchanged=old?.period.end===period.end
+    return {
+      period,rules:unchanged && period.end<=on ? old.rules : rules,
+      income:incomeTotal(incomes,period),confirmedAt:changedAt,
+      ...(unchanged && old.mealOverride!==undefined ? {mealOverride:old.mealOverride} : {}),
+    }
+  })
+  return dataSchema.parse({
+    ...data,rules,incomes,budgets,periodArchive:[...(data.periodArchive ?? []),archive],
+  })
+}
 
 // Date-only budget boundaries are Tokyo calendar dates. UTC arithmetic counts the dates without DST.
 export function isLunchDay(on:string,rules:Rules) {

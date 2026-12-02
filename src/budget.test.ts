@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activePeriod, allocate, days, decode, incomeTotal, initial, lunchAllowance, otherIncomeTotal, periodFor, remaining, spending, within, type Income, type Transaction } from './budget'
+import { activePeriod, allocate, days, decode, incomeTotal, initial, lunchAllowance, migratePeriods, otherIncomeTotal, periodFor, remaining, spending, within, type Income, type Transaction } from './budget'
 
 const period = {start:'2026-11-25',end:'2026-12-25'}
 const stamp = '2026-12-01T00:00:00.000Z'
@@ -49,7 +49,7 @@ describe('期間とバックアップ',()=>{
   it('給与日の変更後も保存済み期間を保持し、次の期間と重複しない',()=>{
     const data=initial()
     data.budgets.push({period,rules:data.rules,income:56760,confirmedAt:stamp})
-    data.rules={...data.rules,payday:31}
+    data.rules={...data.rules,periodBasis:undefined,payday:31}
     expect(activePeriod(data,'2026-12-24')).toEqual(period)
     expect(activePeriod(data,'2026-12-25')).toEqual({start:'2026-12-25',end:'2026-12-31'})
   })
@@ -91,6 +91,7 @@ it('その他の収入の集計から削除済みと期間外の取引を除く'
 
 it('期間別の昼食回数がない旧形式を保持し、0回を含む新しい指定を復元できる',()=>{
   const data=initial()
+  delete data.rules.periodBasis
   data.budgets.push({period,rules:data.rules,income:56760,confirmedAt:stamp})
   expect(decode(JSON.stringify(data))).toEqual(data)
   data.budgets[0].mealOverride=0
@@ -145,4 +146,34 @@ it('v0.1.2のバックアップを読め、昼食済みの日付を同じスキ�
   const updated={...legacy,lunchCompletedDates:['2026-12-02']}
   expect(decode(JSON.stringify(updated))).toEqual(updated)
   expect(()=>decode(JSON.stringify({...updated,lunchCompletedDates:['2026-12-02','2026-12-02']}))).toThrow()
+})
+
+it('新規データは暦月基準で、旧データの給与日基準も読み込める',()=>{
+  const fresh=initial()
+  expect(activePeriod(fresh,'2026-12-01')).toEqual({start:'2026-12-01',end:'2027-01-01'})
+  expect(activePeriod(fresh,'2024-02-29')).toEqual({start:'2024-02-01',end:'2024-03-01'})
+  const old=decode(JSON.stringify({...fresh,rules:{...fresh.rules,periodBasis:undefined,payday:30}}))
+  expect(activePeriod(old,'2026-12-01')).toEqual({start:'2026-11-30',end:'2026-12-30'})
+})
+
+it('移行は旧予算を保管し、給与・支出を重複なく新しい月に割り当てる',()=>{
+  const old=initial()
+  old.rules={...old.rules,periodBasis:undefined,payday:30}
+  const q=activePeriod(old,'2026-12-01')
+  old.budgets=[{period:q,rules:old.rules,income:56760,confirmedAt:stamp,mealOverride:20}]
+  old.incomes=[{id:'cf54ff52-40bf-4336-9257-9689ee372640',amount:56760,on:'2026-11-30',name:'給与',status:'received',period:q.start,assignedOn:'2026-12-01',createdAt:stamp,updatedAt:stamp}]
+  old.transactions=[{...expense,on:'2026-11-30'},{...expense,id:'1ed31488-19ea-426c-ac6d-24ac3ca062bd',on:'2026-12-01'}]
+  const next=migratePeriods(old,{...old.rules,periodBasis:'calendar'},'2026-12-02',stamp)
+  expect(next.periodArchive?.[0].budgets).toEqual(old.budgets)
+  expect(next.periodArchive?.[0].assignments[0].period).toBe(q.start)
+  expect(next.transactions).toEqual(old.transactions)
+  expect(next.incomes).toEqual([{...old.incomes[0],period:'2026-12-01'}])
+  expect(next.budgets.map(b=>[b.period.start,b.period.end,b.income])).toEqual([
+    ['2026-11-01','2026-12-01',0],['2026-12-01','2027-01-01',56760],
+  ])
+  expect(next.budgets.map(b=>spending(next.transactions,b.period).leisure)).toEqual([2000,2000])
+  const back=migratePeriods(next,{...next.rules,periodBasis:'payday',payday:30},'2026-12-02',stamp)
+  expect(back.periodArchive).toHaveLength(2)
+  expect(back.incomes[0]).toEqual(old.incomes[0])
+  expect(back.transactions).toEqual(old.transactions)
 })
