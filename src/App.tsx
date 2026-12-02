@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { activePeriod, allocate, categories, dataSchema, days, decode, hasLunchExpense, incomeTotal, isLunchDay, kinds, lunchAllowance, otherIncomeTotal, periodFor, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
+import { CloudPanel } from './CloudPanel'
 import { exportBackup, isTauri, openData, pickBackup, writeData } from './store'
 
 const amount = (n:number) => n.toLocaleString('ja-JP')+'円'
@@ -164,7 +165,8 @@ function Allocation({data,p,previous}:{data:Data,p:Period,previous?:Data}) {
     {planned>0&&<p className="muted">入金予定 {amount(planned)}（配分に含みません）</p>}
   </div>
 }
-export function App() {
+export function App({snapshot,syncStatus}:{snapshot?:Data,syncStatus?:ReactNode}={}) {
+  const readOnly=snapshot!==undefined
   const [doc,setDoc]=useState<Awaited<ReturnType<typeof openData>>>()
   const [error,setError]=useState('')
   const [message,setMessage]=useState('')
@@ -185,16 +187,17 @@ export function App() {
   const [filter,setFilter]=useState('all')
   const [dateFilter,setDateFilter]=useState('')
   const [undo,setUndo]=useState<Data>()
-  useEffect(()=>{openData().then(setDoc).catch(e=>setError(String(e)))},[])
+  useEffect(()=>{if(!readOnly) void openData().then(setDoc).catch(e=>setError(String(e)))},[readOnly])
   useEffect(()=>{
     const refresh=()=>setNow(today())
     const timer=window.setInterval(refresh,30_000)
     window.addEventListener('focus',refresh)
     return ()=>{window.clearInterval(timer);window.removeEventListener('focus',refresh)}
   },[])
-  if(!doc) return <main><h1>おかね配分</h1><p role={error?'alert':'status'}>{error || '保存データを読み込んでいます…'}</p></main>
+  const displayed=snapshot ? {data:snapshot,revision:0} : doc
+  if(!displayed) return <main><h1>おかね配分</h1><p role={error?'alert':'status'}>{error || '保存データを読み込んでいます…'}</p></main>
 
-  const {data,revision}=doc
+  const {data,revision}=displayed
   const current=activePeriod(data,now)
   const selected=activePeriod(data,on)
   const selectedSnapshot=snapshotFor(data,selected)
@@ -224,7 +227,7 @@ export function App() {
   const fixedUnchecked=proposal ? proposal.periods.some(q=>snapshotFor(proposal.next,q)?.rules.fixed===null) : data.rules.fixed===null
 
   async function save(next:Data, note='保存しました。', canUndo=false) {
-    if(lock.current) return
+    if(readOnly || lock.current) return
     lock.current=true
     setBusy(true)
     setError('')
@@ -334,7 +337,7 @@ export function App() {
   const restoreControl=()=>isTauri()?<button className="secondary" onClick={async()=>{try{setError('');const body=await pickBackup();if(body!==null)restore(body)}catch(e){setError(String(e))}}}>バックアップを選ぶ</button>:<label className="file-button">バックアップを選ぶ<input type="file" accept=".json,application/json" onChange={async e=>{const f=e.target.files?.[0];e.target.value='';if(f)try{if(f.size>32*1024*1024)throw new Error('バックアップが大きすぎます。');restore(await f.text())}catch(error){setError(String(error))}}}/></label>
   const incomeList=(rows:Income[])=>rows.length ? <ul className="record-list">{[...rows].sort((a,b)=>b.on.localeCompare(a.on)).map(i=><li key={i.id}>
     <div><strong>{i.name || '給与'}</strong><small>{displayDate(i.on)} · {i.status==='received'?'入金済み':'入金予定'}</small></div><strong>{amount(i.amount)}</strong>
-    <div className="row-actions"><button className="subtle" onClick={()=>setEditor({type:'income',row:i})} aria-label={(i.name||'給与')+'を編集'}>編集</button><button className="subtle" onClick={()=>incomeChange(i,true)} aria-label={(i.name||'給与')+'を削除'}>削除</button></div>
+    {!readOnly&&<div className="row-actions"><button className="subtle" onClick={()=>setEditor({type:'income',row:i})} aria-label={(i.name||'給与')+'を編集'}>編集</button><button className="subtle" onClick={()=>incomeChange(i,true)} aria-label={(i.name||'給与')+'を削除'}>削除</button></div>}
   </li>)}</ul>:<p className="muted">この期間の給与はまだありません。</p>
   const records=(rows:Transaction[],editable:boolean)=>rows.length?<ul className="record-list">{rows.map(t=><li key={t.id}>
     <div><strong>{t.merchant || kinds[t.kind]}</strong><small>{displayDate(t.on)} · {t.kind==='expense'?categories[t.category]:kinds[t.kind]}{t.memo?' · '+t.memo:''}</small></div><strong>{amount(t.amount)}</strong>
@@ -345,6 +348,7 @@ export function App() {
   return <>
     <header className="top"><div className="shell brand"><span className="mark" aria-hidden="true">¥</span><span>おかね配分</span>{data.step===3&&<small>家計の予算管理</small>}</div></header>
     <main className="shell">
+      {syncStatus}
       {error&&<p role="alert" className="notice">{error}</p>}
       {message&&<div className="status" role="status">{message} {undo&&<button className="subtle" disabled={busy} onClick={()=>void save(undo,'元に戻しました。')}>元に戻す</button>}</div>}
       {data.step<3 ? <div className="onboarding">
@@ -383,7 +387,7 @@ export function App() {
             </p>}
             {balance.food<0&&<p className="negative">昼食費を{amount(-balance.food)}超過しています。</p>}
             {lunch.lunches===0&&<p className="muted">今期の昼食予定は終了</p>}
-            {lastLunchDate>=selected.start&&<div className="lunch-status">
+            {!readOnly&&lastLunchDate>=selected.start&&<div className="lunch-status">
               <label className="date-control">昼食の記録日<input type="date" min={selected.start} max={lastLunchDate} value={lunchDate} onChange={e=>{
                 const date=e.target.value
                 if(within(date,selected)&&date<=now) setLunchDate(date)
@@ -398,11 +402,11 @@ export function App() {
             </div>}
           </section>
           <div className="metrics home-metrics">{[['貯金予定',allocation.savings],['予備費',allocation.reserve],['期間内の入金済み給与',allocation.income]].map(([label,n])=><div key={label} className="metric"><span>{label}</span><strong className={Number(n)<0?'negative':''}>{amount(Number(n))}</strong></div>)}</div>
-          <div className="actions"><button onClick={()=>openEditor({type:'income'})}>給与を登録</button><button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button>
+          {!readOnly&&<div className="actions"><button onClick={()=>openEditor({type:'income'})}>給与を登録</button><button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button>
             {!data.budgets.some(b=>b.period.start===selected.start)&&<button className="secondary" onClick={()=>preview(data,[selected],'この期間の予算を確定')}>予算を確定</button>}
-          </div>
-          {selectedRules.fixed===null&&<p className="muted">固定費は未設定です。設定から登録できます。</p>}
-          <p className="muted">昼食 {allocation.meals}回{selectedSnapshot?.mealOverride!==undefined?'（この期間の指定）':''} <button className="subtle" onClick={()=>setMealEdit({period:selected,count:selectedSnapshot?.mealOverride ?? null})}>この期間の昼食回数を変更</button></p>
+          </div>}
+          {selectedRules.fixed===null&&<p className="muted">固定費は未設定です。{!readOnly&&'設定から登録できます。'}</p>}
+          <p className="muted">昼食 {allocation.meals}回{selectedSnapshot?.mealOverride!==undefined?'（この期間の指定）':''} {!readOnly&&<button className="subtle" onClick={()=>setMealEdit({period:selected,count:selectedSnapshot?.mealOverride ?? null})}>この期間の昼食回数を変更</button>}</p>
           <div className="columns"><section><h2>最近の支出</h2>{records(live.filter(t=>t.kind==='expense'&&within(t.on,selected)).slice(0,4),false)}</section>
           <section><h2>入金予定</h2>{incomeList(data.incomes.filter(i=>i.status==='planned'&&i.period===selected.start))}</section></div>
           <section><h2>今後の支払予定</h2>{upcoming.length?<ul className="record-list">{upcoming.map(cost=><li key={cost.id+cost.on}><div><strong>{cost.label}</strong><small>{displayDate(cost.on)}</small></div><strong>{amount(cost.amount)}</strong></li>)}</ul>:<p className="muted">この期間に登録された支払予定はありません。</p>}<p className="muted">固定費・必要経費の予算 {amount(allocation.fixed)} · 実績 {amount(paydayTotals.essential)} · 予算残額 {amount(fixedDifference)}</p></section>
@@ -416,12 +420,12 @@ export function App() {
           </div>
           <p className="muted">{range(p)} {view==='month'?' · 入金日・取引日で集計':''}</p>
           {tab==='履歴'?<>
-            <section><div className="title-row"><h2>給与</h2><button className="secondary" onClick={()=>openEditor({type:'income'})}>給与を登録</button></div>{incomeList(usedIncome)}<p className="muted">自動配分の対象は入金済み給与です。その他の収入は取引に記録します。</p></section>
-            <section><div className="title-row"><h2>取引</h2><button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button></div>
+            <section><div className="title-row"><h2>給与</h2>{!readOnly&&<button className="secondary" onClick={()=>openEditor({type:'income'})}>給与を登録</button>}</div>{incomeList(usedIncome)}<p className="muted">自動配分の対象は入金済み給与です。その他の収入は取引に記録します。</p></section>
+            <section><div className="title-row"><h2>取引</h2>{!readOnly&&<button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button>}</div>
               <div className="fields"><label>店舗・メモで検索<input value={search} onChange={e=>setSearch(e.target.value)} type="search"/></label>
               <label>日付で絞り込み<input type="date" value={dateFilter} onChange={e=>setDateFilter(e.target.value)}/></label>
               <label>分類で絞り込み<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">すべて</option>{Object.entries(categories).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label></div>
-              {records(visibleTransactions,true)}
+              {records(visibleTransactions,!readOnly)}
             </section></>:<section><h2>支出の内訳</h2><dl>{Object.entries(totals).map(([key,n])=><div key={key}><dt>{categories[key as keyof typeof categories]}</dt><dd>{amount(n)}</dd></div>)}
               <div><dt>入金済み給与</dt><dd>{amount(usedIncome.filter(i=>i.status==='received').reduce((sum,i)=>sum+i.amount,0))}</dd></div>
               <div><dt>その他の収入（配分対象外）</dt><dd>{amount(otherIncomeTotal(data.transactions,p))}</dd></div>
@@ -429,7 +433,7 @@ export function App() {
               {view==='month'&&<div><dt>前月の支出合計（返金控除後）</dt><dd>{amount(Object.values(spending(data.transactions,periodFor(new Date(Date.parse(p.start)-86400000).toISOString().slice(0,10),1))).reduce((sum,n)=>sum+n,0))}</dd></div>}
             </dl></section>}
         </>}
-        {tab==='設定'&&<>
+        {!readOnly&&tab==='設定'&&<>
           <h1>設定</h1><section><h2>予算のルール</h2><RulesForm key={revision} rules={data.rules} onSubmit={changeRules} action="変更後の予算を確認"/></section>
           <section><h2>バックアップと復元</h2><p>JSONファイルには家計の記録が含まれます。自分だけがアクセスできる場所に保管してください。</p>
             <div className="actions"><button className="secondary" onClick={async()=>{try{setError('');if(await exportBackup(data,'okane-'+now+'.backup.json'))setMessage('バックアップを書き出しました。')}catch(e){setError(String(e))}}}>バックアップを保存</button>
@@ -437,9 +441,10 @@ export function App() {
             </div>
           </section>
         </>}
+        {!readOnly&&isTauri()&&<div hidden={tab!=='設定'}><CloudPanel local={{data,revision}}/></div>}
       </>}
     </main>
-    {data.step===3&&<nav className="bottom" aria-label="メインメニュー"><div className="shell">{(['ホーム','履歴','分析','設定'] as const).map((name,i)=><button key={name} aria-current={tab===name?'page':undefined} onClick={()=>{setTab(name);setError('');window.scrollTo(0,0)}}><span aria-hidden="true">{['⌂','☷','▥','⚙'][i]}</span>{name}</button>)}</div></nav>}
+    {data.step===3&&<nav className="bottom" aria-label="メインメニュー"><div className="shell">{(['ホーム','履歴','分析','設定'] as const).filter(name=>!readOnly || name!=='設定').map((name,i)=><button key={name} aria-current={tab===name?'page':undefined} onClick={()=>{setTab(name);setError('');window.scrollTo(0,0)}}><span aria-hidden="true">{['⌂','☷','▥','⚙'][i]}</span>{name}</button>)}</div></nav>}
     {editor&&<Modal title={editor.type==='income'?(editor.row?'給与を編集':'給与を登録'):(editor.row?'取引を編集':'支出を追加')} onClose={()=>{if(!busy){setEditor(undefined);setError('')}}}>
       {error&&<p role="alert" className="notice">{error}</p>}
       {editor.type==='income'?<IncomeForm data={data} row={editor.row} onSubmit={incomeChange}/>:<TransactionForm data={data} row={editor.row} onSubmit={transactionChange}/>}

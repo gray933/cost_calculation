@@ -9,3 +9,5 @@ target/
 *.pem
 *.key
 *.pfx
+
+dist-pwa/
