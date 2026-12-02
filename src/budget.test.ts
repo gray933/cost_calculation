@@ -127,3 +127,22 @@ describe('昼食費の1回あたりの目安',()=>{
     expect(lunchAllowance(100,{...rules,lunchWeekdays:[]},week,week.start).lunches).toBe(0)
   })
 })
+
+it('昼食済みの日を一度だけ除外し、休みと対象外の日は残り回数を減らさない',()=>{
+  const week={start:'2026-11-30',end:'2026-12-07'}
+  const rules={...initial().rules,lunchWeekdays:[1,3,5],lunchDaysOff:['2026-12-04']}
+  const on='2026-12-02'
+  expect(lunchAllowance(850,rules,week,on)).toMatchObject({lunches:1,perLunch:850})
+  expect(lunchAllowance(850,rules,week,on,[on,on,'2026-12-03','2026-12-04','2026-11-30','2026-12-07']).lunches).toBe(0)
+  expect(lunchAllowance(850,rules,week,on,[]).lunches).toBe(1)
+  const approximate={...initial().rules,mealsPerWeek:1}
+  expect(lunchAllowance(850,approximate,week,on,[on]).lunches).toBe(0)
+})
+
+it('v0.1.2のバックアップを読め、昼食済みの日付を同じスキーマ版で往復できる',()=>{
+  const legacy={...initial(),rules:{...initial().rules,lunchWeekdays:[1,3,5],lunchDaysOff:['2026-12-04']},transactions:[expense]}
+  expect(decode(JSON.stringify(legacy))).toEqual(legacy)
+  const updated={...legacy,lunchCompletedDates:['2026-12-02']}
+  expect(decode(JSON.stringify(updated))).toEqual(updated)
+  expect(()=>decode(JSON.stringify({...updated,lunchCompletedDates:['2026-12-02','2026-12-02']}))).toThrow()
+})

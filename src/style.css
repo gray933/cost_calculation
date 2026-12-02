@@ -112,3 +112,5 @@ dialog::backdrop { background: rgb(16 38 29 / .55); }
 .lunch-values strong { font-size: 1.25rem; overflow-wrap: anywhere; }
 .lunch-summary > p { margin-top: .6rem; }
 @media (min-width: 680px) { .home-metrics { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+.lunch-status { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem 1rem; border-top: 1px solid var(--line); margin-top: .85rem; padding-top: .85rem; }
+.lunch-status p { margin: 0 0 .25rem; }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { activePeriod, allocate, categories, dataSchema, days, decode, incomeTotal, kinds, lunchAllowance, otherIncomeTotal, periodFor, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
+import { activePeriod, allocate, categories, dataSchema, days, decode, hasLunchExpense, incomeTotal, isLunchDay, kinds, lunchAllowance, otherIncomeTotal, periodFor, presets, remaining, scheduledPayments, spending, today, within, type Data, type Income, type Period, type Rules, type Transaction } from './budget'
 import { exportBackup, isTauri, openData, pickBackup, writeData } from './store'
 
 const amount = (n:number) => n.toLocaleString('ja-JP')+'円'
@@ -179,6 +179,7 @@ export function App() {
   const [view,setView]=useState<'payday'|'month'>('payday')
   const [now,setNow]=useState(today)
   const [chosenDate,setOn]=useState<string>()
+  const [chosenLunchDate,setLunchDate]=useState<string>()
   const on=chosenDate ?? now
   const [search,setSearch]=useState('')
   const [filter,setFilter]=useState('all')
@@ -204,7 +205,17 @@ export function App() {
   const totals=spending(data.transactions,p)
   const paydayTotals=view==='month'?spending(data.transactions,selected):totals
   const balance=remaining(allocation,paydayTotals)
-  const lunch=lunchAllowance(balance.food,{...selectedRules,mealCount:selectedSnapshot?.mealOverride ?? selectedRules.mealCount},selected,now)
+  const lunchRules={...selectedRules,mealCount:selectedSnapshot?.mealOverride ?? selectedRules.mealCount}
+  const lunchFundingLimited=allocation.income===0 || allocation.shortage>0
+  const fundedLunch=Math.min(allocation.food,Math.max(0,allocation.income-Math.max(allocation.fixed,paydayTotals.essential)))
+  const usableLunch=allocation.income===0 ? 0 : Math.max(0,fundedLunch-paydayTotals.food)
+  const completedDates=data.lunchCompletedDates ?? []
+  const lunch=lunchAllowance(lunchFundingLimited?usableLunch:balance.food,lunchRules,selected,now,completedDates)
+  const lastLunchDate=now<selected.end ? now : new Date(Date.parse(selected.end)-86400000).toISOString().slice(0,10)
+  const lunchDate=chosenLunchDate && within(chosenLunchDate,selected) && chosenLunchDate<=now ? chosenLunchDate : lastLunchDate
+  const lunchCompleted=completedDates.includes(lunchDate)
+  const lunchCandidate=hasLunchExpense(data.transactions,lunchDate)
+  const dayHasLunchPlan=isLunchDay(lunchDate,lunchRules) && allocation.meals>0
   const fixedDifference=allocation.fixed-paydayTotals.essential
   const live=data.transactions.filter(t=>!t.deletedAt).sort((a,b)=>b.on.localeCompare(a.on)||b.createdAt.localeCompare(a.createdAt))
   const usedIncome=data.incomes.filter(i=>view==='month'?within(i.on,p):i.period===p.start)
@@ -362,12 +373,29 @@ export function App() {
           <section className="lunch-summary" aria-labelledby="lunch-heading">
             <h2 id="lunch-heading">昼食費</h2>
             <div className="lunch-values">
-              <div><span>昼食費の残り</span><strong className={balance.food<0?'negative':''}>{amount(balance.food)}</strong></div>
+              <div><span>{lunchFundingLimited?'必要な昼食予算の残り':'昼食費の残り'}</span><strong className={balance.food<0?'negative':''}>{amount(balance.food)}</strong></div>
               <div><span>残りの昼食予定回数{lunch.estimated?'（目安）':''}</span><strong>{lunch.lunches}回</strong></div>
-              <div><span>1日あたり使える昼食費（目安）</span><strong>{lunch.lunches>0||lunch.exceeded>0?amount(lunch.perLunch):'—'}</strong></div>
+              <div><span>{lunchFundingLimited?'1日あたりの配分可能額（目安）':'1日あたり使える昼食費（目安）'}</span><strong>{lunch.lunches>0||balance.food<0?amount(lunch.perLunch):'—'}</strong></div>
             </div>
-            {lunch.exceeded>0&&<p className="negative">昼食費を{amount(lunch.exceeded)}超過しています。</p>}
+            {lunchFundingLimited&&<p className="notice">
+              {allocation.income===0?'この期間に入金済み給与がありません。':'必要なお金に対して給与が不足しています。'}
+              必要な昼食予算は{amount(allocation.food)}、固定費・必要経費を優先した予算上の使用可能残額は{amount(usableLunch)}です。
+            </p>}
+            {balance.food<0&&<p className="negative">昼食費を{amount(-balance.food)}超過しています。</p>}
             {lunch.lunches===0&&<p className="muted">今期の昼食予定は終了</p>}
+            {lastLunchDate>=selected.start&&<div className="lunch-status">
+              <label className="date-control">昼食の記録日<input type="date" min={selected.start} max={lastLunchDate} value={lunchDate} onChange={e=>{
+                const date=e.target.value
+                if(within(date,selected)&&date<=now) setLunchDate(date)
+              }}/></label>
+              <div>
+                <p>{lunchCompleted?'昼食済み':lunchCandidate?'昼食済みの候補（昼食支出あり）':'昼食未済'}{dayHasLunchPlan?'':' · 予定なし'}</p>
+                <button className="secondary" disabled={busy} onClick={()=>{
+                  const dates=lunchCompleted ? completedDates.filter(d=>d!==lunchDate) : [...completedDates,lunchDate].sort()
+                  void save({...data,lunchCompletedDates:dates},lunchCompleted?'昼食済みを取り消しました。':'昼食済みにしました。')
+                }}>{lunchCompleted?'昼食済みを取り消す':'昼食済みにする'}</button>
+              </div>
+            </div>}
           </section>
           <div className="metrics home-metrics">{[['貯金予定',allocation.savings],['予備費',allocation.reserve],['期間内の入金済み給与',allocation.income]].map(([label,n])=><div key={label} className="metric"><span>{label}</span><strong className={Number(n)<0?'negative':''}>{amount(Number(n))}</strong></div>)}</div>
           <div className="actions"><button onClick={()=>openEditor({type:'income'})}>給与を登録</button><button className="secondary" onClick={()=>openEditor({type:'transaction'})}>支出を追加</button>

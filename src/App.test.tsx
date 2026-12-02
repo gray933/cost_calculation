@@ -230,3 +230,49 @@ it('設定で曜日と休みを保存し、現在期間の昼食予定に反映�
   await user.click(screen.getByRole('button',{name:'ホーム'}))
   expect(screen.getByText('残りの昼食予定回数')).toBeDefined()
 })
+
+it('同日の複数支出を候補として扱い、昼食済みの確定・再読み込み・取り消しを反映する',async()=>{
+  const data=budgetFixture()
+  const user=userEvent.setup()
+  const first=render(<App/>)
+  const lunch=within(await screen.findByRole('region',{name:'昼食費'}))
+  const scheduled=lunchAllowance(0,data.rules,data.budgets[0].period,today()).lunches
+  const count=()=>screen.getByText(/^残りの昼食予定回数/).parentElement?.querySelector('strong')?.textContent
+  expect(lunch.getByText('昼食未済')).toBeDefined()
+  expect(count()).toBe(scheduled+'回')
+  for(const yen of ['200','300']) {
+    await user.click(screen.getByRole('button',{name:'支出を追加'}))
+    const dialog=within(screen.getByRole('dialog'))
+    await user.type(dialog.getByLabelText('金額（円）'),yen)
+    await user.selectOptions(dialog.getByLabelText('分類'),'food')
+    await user.click(dialog.getByRole('button',{name:'取引を保存'}))
+    await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull())
+  }
+  expect(lunch.getByText('昼食済みの候補（昼食支出あり）')).toBeDefined()
+  expect(count()).toBe(scheduled+'回')
+  await user.click(lunch.getByRole('button',{name:'昼食済みにする'}))
+  await lunch.findByText('昼食済み')
+  expect(count()).toBe((scheduled-1)+'回')
+  expect((await openData()).data.lunchCompletedDates).toEqual([today()])
+  first.unmount()
+  render(<App/>)
+  await user.click(await screen.findByRole('button',{name:'昼食済みを取り消す'}))
+  await screen.findByText('昼食済みの候補（昼食支出あり）')
+  expect(count()).toBe(scheduled+'回')
+  expect((await openData()).data.transactions).toHaveLength(2)
+})
+
+it.each([0,5500])('資金不足時は昼食の必要予算と配分可能額を区別する（給与%s円）',async income=>{
+  const data=budgetFixture()
+  data.budgets[0].income=income
+  localStorage.setItem('okane-haibun-development',JSON.stringify({revision:1,body:JSON.stringify(data)}))
+  render(<App/>)
+  const lunch=within(await screen.findByRole('region',{name:'昼食費'}))
+  expect(lunch.getByText('必要な昼食予算の残り')).toBeDefined()
+  expect(lunch.queryByText(/^1日あたり使える昼食費/)).toBeNull()
+  const allowance=lunch.getByText(/^1日あたりの配分可能額/).parentElement?.querySelector('strong')?.textContent
+  const lunches=lunchAllowance(0,data.rules,data.budgets[0].period,today()).lunches
+  const funded=Math.max(0,income-5000)
+  expect(allowance).toBe(Math.floor(funded/lunches)+'円')
+  expect(lunch.getByText(new RegExp(income===0?'入金済み給与がありません':'給与が不足しています'))).toBeDefined()
+})
